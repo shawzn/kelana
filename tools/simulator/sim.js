@@ -4,7 +4,25 @@ import { fileURLToPath } from 'node:url';
 import mqtt from 'mqtt';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROUTES = JSON.parse(fs.readFileSync(path.join(__dirname, 'routes.json'), 'utf8'));
+const BASE_ROUTES = JSON.parse(fs.readFileSync(path.join(__dirname, 'routes.json'), 'utf8'));
+const CUSTOM_ROUTES_PATH = path.resolve(__dirname, '../../server/data/custom-routes.json');
+const DELETED_ROUTES_PATH = path.resolve(__dirname, '../../server/data/deleted-routes.json');
+let CUSTOM_ROUTES = {};
+let DELETED_SET = new Set();
+try {
+  if (fs.existsSync(CUSTOM_ROUTES_PATH)) {
+    CUSTOM_ROUTES = JSON.parse(fs.readFileSync(CUSTOM_ROUTES_PATH, 'utf8'));
+  }
+  if (fs.existsSync(DELETED_ROUTES_PATH)) {
+    const arr = JSON.parse(fs.readFileSync(DELETED_ROUTES_PATH, 'utf8'));
+    if (Array.isArray(arr)) DELETED_SET = new Set(arr);
+  }
+} catch {}
+const ROUTES = {};
+for (const [k, v] of Object.entries(BASE_ROUTES)) {
+  if (!DELETED_SET.has(k)) ROUTES[k] = v;
+}
+Object.assign(ROUTES, CUSTOM_ROUTES);
 
 const args = process.argv.slice(2);
 const mode = args[0] || 'crowd';
@@ -15,7 +33,41 @@ function getArg(flag, fallback) {
 }
 
 const BROKER_URL = getArg('--broker', 'mqtt://127.0.0.1:1883');
-const RIDER_COUNT = Number(getArg('--count', '24'));
+const RIDER_COUNT = Number(getArg('--count', '8'));
+const FILTER_ROUTES_RAW = getArg('--routes', '');
+const FILTER_ROUTES = FILTER_ROUTES_RAW ? FILTER_ROUTES_RAW.split(',').map((s) => s.trim()).filter(Boolean) : [];
+const NO_RANDOM_REPORTS = args.includes('--no-random');
+const DIR_MODE = getArg('--dir-mode', 'mixed'); // mixed | same | opposite
+const START_M_RAW = getArg('--start-m', '');
+const START_M_LIST = START_M_RAW ? START_M_RAW.split(',').map((s) => Number(s.trim())).filter((n) => Number.isFinite(n) && n >= 0) : [];
+
+function buildPolylineMetrics(waypoints) {
+  const cumDist = [0];
+  for (let i = 1; i < waypoints.length; i++) {
+    cumDist.push(cumDist[i - 1] + haversineMeters(waypoints[i - 1][0], waypoints[i - 1][1], waypoints[i][0], waypoints[i][1]));
+  }
+  return { cumDist, totalM: cumDist[cumDist.length - 1] || 1 };
+}
+
+function samplePolylineAtMeters(waypoints, metrics, distM, dir) {
+  const clamped = Math.max(0, Math.min(metrics.totalM, distM));
+  const cum = metrics.cumDist;
+  let seg = 0;
+  for (let i = 0; i < cum.length - 1; i++) {
+    if (clamped <= cum[i + 1] || i === cum.length - 2) {
+      seg = i;
+      break;
+    }
+  }
+  const segLen = Math.max(0.1, cum[seg + 1] - cum[seg]);
+  const t = Math.max(0, Math.min(1, (clamped - cum[seg]) / segLen));
+  const p1 = waypoints[seg];
+  const p2 = waypoints[seg + 1] || p1;
+  const [lat, lon] = interpolate(p1, p2, t);
+  const rawHdg = bearingDeg(p1[0], p1[1], p2[0], p2[1]);
+  const hdg = Math.round(dir === 1 ? rawHdg : (rawHdg + 180) % 360);
+  return { lat: Number(lat.toFixed(6)), lon: Number(lon.toFixed(6)), hdg };
+}
 
 function bearingDeg(lat1, lon1, lat2, lon2) {
   const toRad = Math.PI / 180;
@@ -47,33 +99,45 @@ function sleep(ms) {
 }
 
 async function runCrowdMode(client) {
-  const routeKeys = Object.keys(ROUTES);
+  const allKeys = Object.keys(ROUTES).filter((k) => Array.isArray(ROUTES[k]?.waypoints) && ROUTES[k].waypoints.length >= 2);
+  const matchedKeys = FILTER_ROUTES.filter((k) => allKeys.includes(k));
+  const routeKeys = matchedKeys.length ? matchedKeys : allKeys;
+  const routeMetrics = Object.fromEntries(routeKeys.map((k) => [k, buildPolylineMetrics(ROUTES[k].waypoints)]));
+
   const riders = Array.from({ length: RIDER_COUNT }, (_, i) => {
     const id = `sim-${String(i + 1).padStart(2, '0')}`;
     const routeKey = routeKeys[i % routeKeys.length];
     const waypoints = ROUTES[routeKey].waypoints;
-    const segIdx = i % (waypoints.length - 1);
-    const t = ((i * 0.27) % 0.85) + 0.05;
-    const [lat, lon] = interpolate(waypoints[segIdx], waypoints[segIdx + 1], t);
+    const metrics = routeMetrics[routeKey];
+    const dir = DIR_MODE === 'same' ? 1 : (DIR_MODE === 'opposite' ? (i === 0 ? 1 : -1) : (i % 2 === 0 ? 1 : -1));
+    let distM;
+    if (START_M_LIST.length > 0 && Number.isFinite(START_M_LIST[i])) {
+      distM = Math.max(0, Math.min(metrics.totalM, START_M_LIST[i]));
+    } else if (NO_RANDOM_REPORTS) {
+      distM = dir === 1 ? Math.min(metrics.totalM * 0.25, 120 + i * 110) : Math.max(metrics.totalM * 0.5, 620 + i * 90);
+    } else {
+      distM = ((i * 0.23) % 0.85 + 0.08) * metrics.totalM;
+    }
+    const pos = samplePolylineAtMeters(waypoints, metrics, distM, dir);
     return {
       id,
       routeKey,
       waypoints,
-      dir: i % 2 === 0 ? 1 : -1,
-      segIdx,
-      t,
+      metrics,
+      dir,
+      distM,
       seq: 1,
-      baseSpeedKmh: 20 + (i % 5) * 4.5,
-      speedKmh: 20 + (i % 5) * 4.5,
+      baseSpeedKmh: 28 + (i % 4) * 3,
+      speedKmh: 28 + (i % 4) * 3,
       uptime: i * 12,
-      lat,
-      lon,
-      hdg: 90,
+      lat: pos.lat,
+      lon: pos.lon,
+      hdg: pos.hdg,
     };
   });
 
   const activeSimHazards = [];
-  const categories = ['MACET', 'GENANGAN', 'POHON_TUMBANG', 'KECELAKAAN', 'HALANGAN'];
+  const categories = ['MACET', 'GENANGAN', 'HALANGAN', 'HUJAN'];
 
   function publishStatuses() {
     for (const r of riders) {
@@ -83,7 +147,7 @@ async function runCrowdMode(client) {
           v: 1,
           online: true,
           rssi: -54 - Math.floor(Math.random() * 18),
-          fw: 'sim-0.3.0',
+          fw: 'sim-0.4.0',
           q: 0,
           sat: 8 + Math.floor(Math.random() * 4),
           sim: true,
@@ -95,12 +159,12 @@ async function runCrowdMode(client) {
   }
 
   function spawnInitialIncidents() {
-    routeKeys.forEach((rk, idx) => {
-      const wp = ROUTES[rk].waypoints[1] || ROUTES[rk].waypoints[0];
+    routeKeys.slice(0, Math.min(routeKeys.length, riders.length)).forEach((rk, idx) => {
+      const waypoints = ROUTES[rk].waypoints;
+      const metrics = routeMetrics[rk];
+      const spot = samplePolylineAtMeters(waypoints, metrics, metrics.totalM * (0.35 + (idx % 3) * 0.18), 1);
       const cat = categories[idx % categories.length];
       const creator = riders[idx];
-      const lat = Number((wp[0] + (Math.random() - 0.5) * 0.0003).toFixed(6));
-      const lon = Number((wp[1] + (Math.random() - 0.5) * 0.0003).toFixed(6));
       const repSpeed = cat === 'MACET' ? 7.5 : 3.0;
 
       client.publish(
@@ -110,11 +174,11 @@ async function runCrowdMode(client) {
           id: creator.id,
           seq: creator.seq++,
           type: cat,
-          lat,
-          lon,
-          hdg: creator.hdg,
+          lat: spot.lat,
+          lon: spot.lon,
+          hdg: spot.hdg,
           spd: repSpeed,
-          rain: cat === 'GENANGAN',
+          rain: cat === 'GENANGAN' || cat === 'HUJAN',
           sim: true,
           q: false,
           ts: Date.now(),
@@ -125,8 +189,8 @@ async function runCrowdMode(client) {
 
       activeSimHazards.push({
         type: cat,
-        lat,
-        lon,
+        lat: spot.lat,
+        lon: spot.lon,
         creatorId: creator.id,
         voters: new Set([creator.id]),
         clearVoters: new Set(),
@@ -137,14 +201,23 @@ async function runCrowdMode(client) {
     });
   }
 
-  console.log(`[SIM KOTA] Active with ${riders.length} human-like riders across ${routeKeys.length} corridors`);
+  console.log(`[SIM KOTA] Active with ${riders.length} road-snapped riders across ${routeKeys.length} routes (${routeKeys.join(', ')})`);
   publishStatuses();
-  spawnInitialIncidents();
+  // Publish initial positions immediately so riders appear on map at t=0s
+  for (const r of riders) {
+    client.publish(
+      `kelana/v1/dev/${r.id}/pos`,
+      JSON.stringify({ v: 1, id: r.id, lat: r.lat, lon: r.lon, hdg: r.hdg, spd: Number(r.speedKmh.toFixed(1)), fix: true, sim: true, ts: Date.now(), up: r.uptime }),
+      { qos: 0 }
+    );
+  }
+  if (!NO_RANDOM_REPORTS) spawnInitialIncidents();
 
   setInterval(publishStatuses, 25_000);
 
   setInterval(() => {
-    const tester = riders[Math.floor(Math.random() * 4)];
+    const tester = riders[Math.floor(Math.random() * Math.min(4, riders.length))];
+    if (!tester) return;
     client.publish(
       `kelana/v1/dev/${tester.id}/report`,
       JSON.stringify({
@@ -166,57 +239,40 @@ async function runCrowdMode(client) {
     );
   }, 15_000);
 
+  const TICK_SEC = 2;
   setInterval(() => {
     const now = Date.now();
 
     for (const r of riders) {
-      r.uptime += 5;
+      r.uptime += TICK_SEC;
 
-      // Cek kedekatan dengan kejadian aktif untuk penyesuaian kecepatan alami
       let speedFactor = 1.0;
       for (const h of activeSimHazards) {
         const d = haversineMeters(r.lat, r.lon, h.lat, h.lon);
         if (d <= 160) {
-          if (['MACET', 'KECELAKAAN', 'POHON_TUMBANG'].includes(h.type)) {
-            speedFactor = Math.min(speedFactor, 0.38);
-          } else {
-            speedFactor = Math.min(speedFactor, 0.58);
-          }
+          speedFactor = Math.min(speedFactor, ['MACET', 'HALANGAN'].includes(h.type) ? 0.38 : 0.6);
         }
       }
 
-      r.speedKmh = Math.max(5.5, r.baseSpeedKmh * speedFactor + (Math.random() - 0.5) * 2);
-      r.t += 0.13 * speedFactor * r.dir;
+      r.speedKmh = Math.max(6.0, r.baseSpeedKmh * speedFactor + (Math.random() - 0.5) * 1.5);
+      const stepM = (r.speedKmh / 3.6) * TICK_SEC;
+      r.distM += stepM * r.dir;
 
-      if (r.t >= 1) {
-        r.t = 0;
-        if (r.segIdx < r.waypoints.length - 2) {
-          r.segIdx += 1;
-        } else {
-          r.dir = -1;
-          r.t = 0.99;
-        }
-      } else if (r.t <= 0) {
-        r.t = 1;
-        if (r.segIdx > 0) {
-          r.segIdx -= 1;
-        } else {
-          r.dir = 1;
-          r.t = 0.01;
-        }
+      if (r.distM >= r.metrics.totalM) {
+        r.distM = r.metrics.totalM;
+        r.dir = -1;
+      } else if (r.distM <= 0) {
+        r.distM = 0;
+        r.dir = 1;
       }
 
-      const p1 = r.waypoints[r.segIdx];
-      const p2 = r.waypoints[r.segIdx + 1];
-      const [lat, lon] = interpolate(p1, p2, r.t);
-      const jitterLat = Number((lat + (Math.random() - 0.5) * 0.00004).toFixed(6));
-      const jitterLon = Number((lon + (Math.random() - 0.5) * 0.00004).toFixed(6));
-      const rawHdg = bearingDeg(p1[0], p1[1], p2[0], p2[1]);
-      const hdg = Math.round(r.dir === 1 ? rawHdg : (rawHdg + 180) % 360);
+      const pos = samplePolylineAtMeters(r.waypoints, r.metrics, r.distM, r.dir);
+      const jitterLat = Number((pos.lat + (Math.random() - 0.5) * 0.000012).toFixed(6));
+      const jitterLon = Number((pos.lon + (Math.random() - 0.5) * 0.000012).toFixed(6));
 
       r.lat = jitterLat;
       r.lon = jitterLon;
-      r.hdg = hdg;
+      r.hdg = pos.hdg;
 
       client.publish(
         `kelana/v1/dev/${r.id}/pos`,
@@ -225,7 +281,7 @@ async function runCrowdMode(client) {
           id: r.id,
           lat: jitterLat,
           lon: jitterLon,
-          hdg,
+          hdg: pos.hdg,
           spd: Number(r.speedKmh.toFixed(1)),
           fix: true,
           sim: true,
@@ -235,7 +291,6 @@ async function runCrowdMode(client) {
         { qos: 0 }
       );
 
-      // Algoritma Human Corroboration & Clearance saat node melintas dekat titik laporan
       for (let i = activeSimHazards.length - 1; i >= 0; i--) {
         const h = activeSimHazards[i];
         const dist = haversineMeters(r.lat, r.lon, h.lat, h.lon);
@@ -243,7 +298,6 @@ async function runCrowdMode(client) {
 
         const ageMs = now - h.createdAt;
 
-        // 1. Perkuat trust jika laporan masih PENDING dan node lain melintas (jarak <= 130m)
         if (!h.confirmed && !h.voters.has(r.id) && ageMs >= 6000 && Math.random() < 0.78) {
           h.voters.add(r.id);
           client.publish(
@@ -257,7 +311,7 @@ async function runCrowdMode(client) {
               lon: r.lon,
               hdg: r.hdg,
               spd: Number(r.speedKmh.toFixed(1)),
-              rain: h.type === 'GENANGAN' ? true : Math.random() < 0.12,
+              rain: h.type === 'GENANGAN' || h.type === 'HUJAN',
               sim: true,
               q: false,
               ts: now,
@@ -267,11 +321,9 @@ async function runCrowdMode(client) {
           );
           if (h.voters.size >= 2) {
             h.confirmed = true;
-            console.log(`[SIM HUMAN-CONFIRM] ${r.id} memperkuat ${h.type} pada jarak ${Math.round(dist)}m`);
+            console.log(`[SIM HUMAN-CONFIRM] ${r.id} confirmed ${h.type} at ${Math.round(dist)}m`);
           }
-        }
-        // 2. Voting CLEAR organik ketika kejadian sudah berlalu dan node melintas lancar
-        else if (h.confirmed && ageMs > h.minDurationMs && !h.clearVoters.has(r.id) && Math.random() < 0.65) {
+        } else if (h.confirmed && ageMs > h.minDurationMs && !h.clearVoters.has(r.id) && Math.random() < 0.65) {
           h.clearVoters.add(r.id);
           client.publish(
             `kelana/v1/dev/${r.id}/report`,
@@ -293,18 +345,19 @@ async function runCrowdMode(client) {
             { qos: 1 }
           );
           if (h.clearVoters.size >= 2) {
-            console.log(`[SIM HUMAN-CLEAR] ${r.id} menyelesaikan laporan ${h.type}`);
+            console.log(`[SIM HUMAN-CLEAR] ${r.id} cleared ${h.type}`);
             activeSimHazards.splice(i, 1);
           }
         }
       }
     }
 
-    // Pelaporan kejadian baru secara organik oleh pengendara di lokasi yang belum ada gangguan
-    if (activeSimHazards.length < 10 && Math.random() < 0.24) {
+    const maxHazards = Math.max(3, Math.min(8, routeKeys.length * 2));
+    if (!NO_RANDOM_REPORTS && activeSimHazards.length < maxHazards && Math.random() < 0.16) {
       const reporter = riders[Math.floor(Math.random() * riders.length)];
+      if (!reporter) return;
       const tooClose = activeSimHazards.some(
-        (h) => haversineMeters(reporter.lat, reporter.lon, h.lat, h.lon) < 250
+        (h) => haversineMeters(reporter.lat, reporter.lon, h.lat, h.lon) < 300
       );
       if (!tooClose) {
         const type = categories[Math.floor(Math.random() * categories.length)];
@@ -320,7 +373,7 @@ async function runCrowdMode(client) {
             lon: reporter.lon,
             hdg: reporter.hdg,
             spd: reportSpd,
-            rain: type === 'GENANGAN',
+            rain: type === 'GENANGAN' || type === 'HUJAN',
             sim: true,
             q: false,
             ts: now,
@@ -341,7 +394,7 @@ async function runCrowdMode(client) {
         });
       }
     }
-  }, 5000);
+  }, TICK_SEC * 1000);
 }
 
 async function runDemo1Scenario(client) {
