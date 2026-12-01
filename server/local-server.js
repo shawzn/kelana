@@ -20,6 +20,7 @@ const DATA_DIR = path.join(ROOT, 'server', 'data');
 const CUSTOM_ROUTES_PATH = path.join(DATA_DIR, 'custom-routes.json');
 const DELETED_ROUTES_PATH = path.join(DATA_DIR, 'deleted-routes.json');
 const GEOCODE_CACHE_PATH = path.join(DATA_DIR, 'geocode-cache.json');
+const TILES_DIR = path.join(DATA_DIR, 'tiles', 'arcgis');
 const HISTORY_FILE = path.join(DATA_DIR, 'history.jsonl');
 
 // Load mqtt from simulator's node_modules (no duplicate installs needed)
@@ -51,7 +52,7 @@ const runtimeConfig = {
   },
   aggregation: {
     mergeRadiusM: 50,
-    clearRadiusM: 100,
+    clearRadiusM: 450,
     clearVotes: 2,
     confirmThreshold: 2.0,
     weights: { device: 1.0, sim: 1.0, web: 0.5, rainBonus: 0.5 },
@@ -68,11 +69,35 @@ const devices = new Map();       // devId -> device object
 const hazards = new Map();       // hid -> hazard object
 const lastAlertSent = new Map(); // devId -> { state, hid, ts }
 const history = [];              // chronological records for stats/history/heatmap
+const sseClients = new Set();    // active EventSource clients for instant UI push
+let sseTimer = null;
 let nextHidNum = 1;
 let activeScenarioId = '';
 let activeRouteId = '';
 let activeTracks = [];
 let simProc = null;
+
+function pushSseNow() {
+  sseTimer = null;
+  if (sseClients.size === 0) return;
+  const payload = `data: ${JSON.stringify({
+    hazards: serializeHazards(),
+    devices: Array.from(devices.values()),
+    route_preview: buildRouteStatusPreview(),
+  })}\n\n`;
+  for (const res of sseClients) {
+    try { res.write(payload); } catch { sseClients.delete(res); }
+  }
+}
+function broadcastState(immediate = false) {
+  if (sseClients.size === 0) return;
+  if (immediate) {
+    if (sseTimer) { clearTimeout(sseTimer); sseTimer = null; }
+    pushSseNow();
+    return;
+  }
+  if (!sseTimer) sseTimer = setTimeout(pushSseNow, 250);
+}
 
 if (fs.existsSync(HISTORY_FILE)) {
   const lines = fs.readFileSync(HISTORY_FILE, 'utf8').split(/\r?\n/).filter(Boolean);
@@ -325,12 +350,13 @@ function evaluateAlertForDevice(dev) {
         if (h.state === 'RESOLVED' || h.state === 'EXPIRED' || h.expires_at <= now) continue;
         const hp = projectOntoPolyline(fav.pts, h.lat, h.lon);
         if (!hp || hp.crossM > 85) continue;
-        const aheadM = hp.distAlongM - dp.distAlongM;
-        if (aheadM < -20) continue; // already passed behind rider
 
-        // Populate whole-route 8-LED segment map regardless of distance (solves fork decision early!)
+        // Populate whole-route 8-LED segment map identically to the Web 8-LED preview
         const segIdx = Math.max(0, Math.min(7, Math.floor((hp.distAlongM / hp.totalM) * 8)));
         if ((HAZ_SEV[h.type] || 0) > (HAZ_SEV[segTypes[segIdx]] || 0)) segTypes[segIdx] = h.type;
+
+        const aheadM = hp.distAlongM - dp.distAlongM;
+        if (aheadM < -20) continue; // already passed behind rider (do not trigger alert/buzzer)
 
         // Check immediate / early alert distance ALONG the route (follows 90-degree corners!)
         const allowEarly = a.earlyRadiusM > a.nearRadiusM && a.earlyTypes.includes(h.type);
@@ -405,7 +431,7 @@ function evaluateAlertForDevice(dev) {
   }
 }
 
-function handleReport(devId, obj, source = 'device') {
+function handleReport(devId, obj, source = 'device', skipEval = false) {
   const now = Date.now();
   const type = normalizeType(obj.type);
   if (!type) return { ok: false, error: 'invalid type' };
@@ -426,11 +452,16 @@ function handleReport(devId, obj, source = 'device') {
 
   if (type === 'CLEAR') {
     let cleared = 0;
+    const neededClearVotes = isVirtualSim ? runtimeConfig.aggregation.clearVotes : 1;
+    const activeAlertHid = devices.get(devId)?.last_alert?.hid || '';
+    const clearRad = Math.max(runtimeConfig.aggregation.clearRadiusM || 450, runtimeConfig.alert.nearRadiusM || 400);
     for (const h of hazards.values()) {
       if (h.state === 'RESOLVED' || h.state === 'EXPIRED') continue;
-      if (haversineM(lat, lon, h.lat, h.lon) <= runtimeConfig.aggregation.clearRadiusM) {
+      const matchActive = activeAlertHid && h.hid === activeAlertHid;
+      const inRange = haversineM(lat, lon, h.lat, h.lon) <= clearRad;
+      if (matchActive || inRange) {
         h.clearVoters.add(devId);
-        if (h.clearVoters.size >= runtimeConfig.aggregation.clearVotes) {
+        if (h.clearVoters.size >= neededClearVotes) {
           h.state = 'RESOLVED';
           h.updated_at = now;
           cleared++;
@@ -441,7 +472,10 @@ function handleReport(devId, obj, source = 'device') {
       time: new Date(now).toISOString(), category: 'CLEAR', status: 'CLEARED', trust_pct: 0,
       lat, lon, corridor: corridorOf(lat, lon), reporter_id: devId, is_sim: isSim, speed_kmh: spd, rain_detected: rain,
     });
-    if (cleared > 0) for (const d of devices.values()) evaluateAlertForDevice(d);
+    if (cleared > 0) {
+      for (const d of devices.values()) evaluateAlertForDevice(d);
+      broadcastState(true);
+    }
     return { ok: true, cleared };
   }
 
@@ -499,7 +533,10 @@ function handleReport(devId, obj, source = 'device') {
     reporter_id: devId, is_sim: isSim, speed_kmh: spd, rain_detected: rain,
   });
 
-  for (const d of devices.values()) evaluateAlertForDevice(d);
+  if (!skipEval) {
+    for (const d of devices.values()) evaluateAlertForDevice(d);
+    broadcastState(true);
+  }
   return { ok: true, hid: target.hid, state: target.state, score: target.score };
 }
 
@@ -527,6 +564,7 @@ mqttClient.on('message', (topic, payload) => {
       sim_mode: obj.sim !== undefined ? Boolean(obj.sim) : prev.sim_mode,
       last_seen: now,
     });
+    broadcastState(false);
   } else if (kind === 'pos') {
     const isVirtual = devId.startsWith('sim-');
     const prev = devices.get(devId) || { id: devId, online: true, sim: isVirtual, sim_mode: isVirtual };
@@ -547,6 +585,7 @@ mqttClient.on('message', (topic, payload) => {
     };
     devices.set(devId, dev);
     evaluateAlertForDevice(dev);
+    broadcastState(false);
   } else if (kind === 'report') {
     handleReport(devId, obj, 'device');
   }
@@ -568,6 +607,7 @@ function clearScenarioTimers() {
   scenarioTimers = [];
 }
 
+let routesCache = null;
 function loadBaseRoutes() {
   try { return JSON.parse(fs.readFileSync(ROUTES_PATH, 'utf8')); } catch { return {}; }
 }
@@ -581,9 +621,11 @@ function loadDeletedRoutes() {
   } catch { return []; }
 }
 function saveDeletedRoutes(arr) {
+  routesCache = null;
   fs.writeFileSync(DELETED_ROUTES_PATH, JSON.stringify([...new Set(arr)], null, 2) + '\n', 'utf8');
 }
 function loadRoutesFile() {
+  if (routesCache) return routesCache;
   const base = loadBaseRoutes();
   const custom = loadCustomRoutes();
   const deleted = new Set(loadDeletedRoutes());
@@ -592,9 +634,11 @@ function loadRoutesFile() {
     if (!deleted.has(k)) merged[k] = { ...v, builtin: true };
   }
   for (const [k, v] of Object.entries(custom)) merged[k] = { ...v, builtin: false };
+  routesCache = merged;
   return merged;
 }
 function saveCustomRoutes(customObj) {
+  routesCache = null;
   fs.writeFileSync(CUSTOM_ROUTES_PATH, JSON.stringify(customObj, null, 2) + '\n', 'utf8');
 }
 function calcPathKm(pts) {
@@ -662,6 +706,7 @@ try {
 } catch {}
 let lastNominatimMs = 0;
 let nominatimQueue = Promise.resolve();
+let internetOfflineUntil = 0;
 
 function saveGeocodeCache() {
   try {
@@ -673,15 +718,17 @@ function saveGeocodeCache() {
 function reverseGeocodeStreet(lat, lon) {
   const key = `${Number(lat).toFixed(4)},${Number(lon).toFixed(4)}`;
   if (geocodeCache.has(key)) return Promise.resolve(geocodeCache.get(key));
+  if (Date.now() < internetOfflineUntil) return Promise.resolve(null);
   const task = nominatimQueue.then(async () => {
     if (geocodeCache.has(key)) return geocodeCache.get(key);
+    if (Date.now() < internetOfflineUntil) return null;
     const waitMs = Math.max(0, 1100 - (Date.now() - lastNominatimMs));
     if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
     lastNominatimMs = Date.now();
     try {
       const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=17&accept-language=id`;
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 12000);
+      const t = setTimeout(() => ctrl.abort(), 3000);
       const res = await fetch(url, {
         headers: { 'User-Agent': 'KELANA-PBL-StudentProject/1.0 (https://github.com/adammoi/kelana)' },
         signal: ctrl.signal,
@@ -701,6 +748,7 @@ function reverseGeocodeStreet(lat, lon) {
       }
       return label;
     } catch {
+      internetOfflineUntil = Date.now() + 60000;
       return null;
     }
   });
@@ -820,6 +868,67 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   const method = req.method;
 
+  const mTile = /^\/tiles\/(light|dark|light-ref|dark-ref)\/(\d{1,2})\/(\d+)\/(\d+)\.png$/.exec(p);
+  if (method === 'GET' && mTile) {
+    const [, style, z, x, y] = mTile;
+    const zNum = Number(z);
+    if (zNum > 18) { res.writeHead(400); return res.end(); }
+    const tileFile = path.join(TILES_DIR, style, z, x, `${y}.tile`);
+    try {
+      const buf = await fs.promises.readFile(tileFile);
+      const ctype = (buf[0] === 0xff && buf[1] === 0xd8) ? 'image/jpeg' : 'image/png';
+      res.writeHead(200, { 'Content-Type': ctype, 'Cache-Control': 'public, max-age=604800', 'Content-Length': buf.length });
+      return res.end(buf);
+    } catch {}
+    if (Date.now() >= internetOfflineUntil) {
+      const arcgisService = {
+        light: 'Canvas/World_Light_Gray_Base',
+        'light-ref': 'Canvas/World_Light_Gray_Reference',
+        dark: 'Canvas/World_Dark_Gray_Base',
+        'dark-ref': 'Canvas/World_Dark_Gray_Reference',
+      }[style];
+      const upstream = `https://server.arcgisonline.com/ArcGIS/rest/services/${arcgisService}/MapServer/tile/${z}/${y}/${x}`;
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 2500);
+        const r = await fetch(upstream, { headers: { 'User-Agent': 'KELANA-PBL-StudentProject/1.0' }, signal: ctrl.signal });
+        clearTimeout(t);
+        if (r.ok) {
+          const buf = Buffer.from(await r.arrayBuffer());
+          const ctype = (buf[0] === 0xff && buf[1] === 0xd8) ? 'image/jpeg' : 'image/png';
+          fs.mkdir(path.dirname(tileFile), { recursive: true }, () => { fs.writeFile(tileFile, buf, () => {}); });
+          res.writeHead(200, { 'Content-Type': ctype, 'Cache-Control': 'public, max-age=604800', 'Content-Length': buf.length });
+          return res.end(buf);
+        }
+      } catch {
+        internetOfflineUntil = Date.now() + 60000;
+      }
+    }
+    if (style.endsWith('-ref')) {
+      const emptySvg = '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"/>';
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' });
+      return res.end(emptySvg);
+    }
+    const bg = style === 'dark' ? '#0e1726' : '#e4ebf3';
+    const ln = style === 'dark' ? '#1e2d44' : '#cbd5e1';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="${bg}"/><path d="M0 0H256M0 64H256M0 128H256M0 192H256M0 0V256M64 0V256M128 0V256M192 0V256" stroke="${ln}" stroke-width="1"/></svg>`;
+    res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' });
+    return res.end(svg);
+  }
+  if (method === 'GET' && p === '/api/events') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    });
+    res.write(': connected\n\n');
+    sseClients.add(res);
+    const keepAlive = setInterval(() => {
+      try { res.write(': ping\n\n'); } catch { clearInterval(keepAlive); sseClients.delete(res); }
+    }, 20000);
+    req.on('close', () => { clearInterval(keepAlive); sseClients.delete(res); });
+    return;
+  }
   if (method === 'GET' && p === '/api/hazards') {
     return sendJson(res, 200, { ok: true, hazards: serializeHazards(), route_preview: buildRouteStatusPreview() });
   }
@@ -851,6 +960,7 @@ const server = http.createServer(async (req, res) => {
       if (b.aggregation) Object.assign(runtimeConfig.aggregation, b.aggregation);
       if (b.ttl) Object.assign(runtimeConfig.ttl, b.ttl);
       for (const d of devices.values()) evaluateAlertForDevice(d);
+      broadcastState(true);
     }
     return sendJson(res, 200, { ok: true, config: runtimeConfig });
   }
@@ -864,11 +974,11 @@ const server = http.createServer(async (req, res) => {
     const fav = getActiveFavoriteTrack();
     const proj = fav ? projectOntoPolyline(fav.pts, lat, lon) : null;
     const hdg = proj && proj.crossM <= 120 ? proj.segHdg : (Number.isFinite(Number(b.hdg)) ? Number(b.hdg) : null);
-    const r = handleReport('admin-uji', { type, lat, lon, hdg, spd: 3.0, rain: type === 'GENANGAN' || type === 'HUJAN', sim: true }, 'device');
+    const r = handleReport('admin-uji', { type, lat, lon, hdg, spd: 3.0, rain: type === 'GENANGAN' || type === 'HUJAN', sim: true }, 'device', Boolean(b.confirm));
     if (b.confirm) {
-      handleReport('admin-uji-2', { type, lat, lon, hdg, spd: 3.0, rain: type === 'GENANGAN' || type === 'HUJAN', sim: true }, 'device');
+      handleReport('admin-uji-2', { type, lat, lon, hdg, spd: 3.0, rain: type === 'GENANGAN' || type === 'HUJAN', sim: true }, 'device', false);
     }
-    return sendJson(res, 200, { ok: true, ...r, route_preview: buildRouteStatusPreview() });
+    return sendJson(res, 200, { ok: true, ...r, hazards: serializeHazards(), route_preview: buildRouteStatusPreview() });
   }
   if (method === 'GET' && p === '/api/admin/simulator') {
     return sendJson(res, 200, { ok: true, running: Boolean(simProc), activeScenario: activeScenarioId, activeRouteId, activeTracks });
@@ -1150,6 +1260,7 @@ const server = http.createServer(async (req, res) => {
       target.updated_at = now;
       updated = true;
       for (const d of devices.values()) evaluateAlertForDevice(d);
+      broadcastState(true);
     }
     return sendJson(res, 200, {
       ok: true,

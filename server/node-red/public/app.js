@@ -77,7 +77,8 @@
   let adminMap = null, adminBaseLayers = [], adminMarkersLayer = null, adminTrackLayer = null, adminRadiusLayer = null;
   let pieChartInst = null, barChartInst = null, lineChartInst = null;
   const recentlyResolvedIds = new Map();
-  let lastTelemetrySig = '', lastHazListSig = '', redrawBeamsStatic = null, lastDropHazardMs = 0;
+  let lastTelemetrySig = '', lastHazListSig = '', lastAdminKpiSig = '', lastAdminTableSig = '', redrawBeamsStatic = null, lastDropHazardMs = 0;
+  let telemetryInFlight = false, sseConnected = false, sseSource = null;
   let isMapDragging = false, pendingRenderAfterDrag = false, vpStatsTimer = null;
 
   const SUN_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2"/></svg>';
@@ -148,15 +149,24 @@
     existingLayers.forEach(l => mapInstance.removeLayer(l));
     existingLayers.length = 0;
     const isDark = state.theme === 'dark';
-    const baseUrl = isDark ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}' : 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}';
-    const refUrl = isDark ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}' : 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}';
-    let fellBack = false;
-    const tileOpts = { maxZoom: 16, updateWhenIdle: true, keepBuffer: 1 };
-    const baseLayer = L.tileLayer(baseUrl, tileOpts), refLayer = L.tileLayer(refUrl, tileOpts);
+    const theme = isDark ? 'dark' : 'light';
+    let fellBack = false, loadedCount = 0, errCount = 0;
+    const tileOpts = { maxZoom: 18, maxNativeZoom: 15, updateWhenIdle: false, keepBuffer: 2 };
+    const baseLayer = L.tileLayer(`/tiles/${theme}/{z}/{x}/{y}.png?v=3`, tileOpts);
+    const refLayer = L.tileLayer(`/tiles/${theme}-ref/{z}/{x}/{y}.png?v=3`, tileOpts);
+    baseLayer.on('tileload', () => { loadedCount++; });
     baseLayer.on('tileerror', () => {
-      if (fellBack) return; fellBack = true;
+      errCount++;
+      if (fellBack || loadedCount > 0 || errCount < 6 || !navigator.onLine) return;
+      fellBack = true;
       mapInstance.removeLayer(baseLayer); mapInstance.removeLayer(refLayer);
-      existingLayers.push(L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, updateWhenIdle: true, keepBuffer: 1, className: 'osm-fallback-tiles' }).addTo(mapInstance));
+      const baseCdn = isDark
+        ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}'
+        : 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}';
+      const refCdn = isDark
+        ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}'
+        : 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}';
+      existingLayers.push(L.tileLayer(baseCdn, tileOpts).addTo(mapInstance), L.tileLayer(refCdn, tileOpts).addTo(mapInstance));
     });
     baseLayer.addTo(mapInstance); refLayer.addTo(mapInstance);
     existingLayers.push(baseLayer, refLayer);
@@ -212,23 +222,18 @@
   }
 
   let geoRenderTimer = null;
+  const failedGeocode = new Map();
   function requestRealGeocode(key, lat, lon) {
     if (pendingGeocode.has(key) || addressCache.has(key)) return;
+    const retryAt = failedGeocode.get(key) || 0;
+    if (Date.now() < retryAt) return;
     pendingGeocode.add(key);
     fetch(`/api/geocode?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`)
       .then(r => (r.ok ? r.json() : null))
       .then(d => {
         if (d && d.ok && d.address) return d.address;
-        // Fallback direct Nominatim if backend has no /api/geocode
-        return fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=17&accept-language=id`)
-          .then(r2 => (r2.ok ? r2.json() : null))
-          .then(j => {
-            const a = j?.address || {};
-            const road = a.road || a.pedestrian || a.residential || a.neighbourhood || '';
-            const area = a.suburb || a.village || a.city_district || '';
-            const parts = [road, area && area !== road ? area : '', wilayahSurabaya(lat, lon)].filter(Boolean);
-            return parts.length ? parts.join(', ') : null;
-          });
+        failedGeocode.set(key, Date.now() + 60000);
+        return null;
       })
       .then(addr => {
         if (!addr) return;
@@ -241,7 +246,7 @@
         clearTimeout(geoRenderTimer);
         geoRenderTimer = setTimeout(renderAll, 150);
       })
-      .catch(() => {})
+      .catch(() => { failedGeocode.set(key, Date.now() + 60000); })
       .finally(() => pendingGeocode.delete(key));
   }
 
@@ -872,15 +877,6 @@
     if (tierBtn) tierBtn.textContent = isVerified ? 'Tier: Terverifikasi (8-LED Rute)' : 'Tier: Reguler (Alert Simpel)';
     if (lbl) lbl.textContent = `${rp.routeName} (${rp.totalKm} km)`;
 
-    if (!isVerified) {
-      row.innerHTML = Array.from({ length: 8 }, (_, idx) => `<div class="led-px" style="background:#15803d;color:#ffffff;" title="Mode Reguler: LED simpel">${idx + 1}</div>`).join('');
-      if (note) {
-        note.textContent = 'Mode Reguler: pelaporan 6 tombol + alert simpel 400 m (tanpa peta segmen rute favorit).';
-        note.className = 'led-status-note';
-      }
-      return;
-    }
-
     const colorMap = {
       '.': { bg: '#15803d', fg: '#ffffff', name: 'Lancar' },
       H: { bg: '#dc2626', fg: '#ffffff', name: 'Insiden' },
@@ -888,8 +884,27 @@
       G: { bg: '#2563eb', fg: '#ffffff', name: 'Genangan' },
       R: { bg: '#0284c7', fg: '#ffffff', name: 'Hujan' }
     };
+    const catBg = { HALANGAN: '#dc2626', MACET: '#d97706', GENANGAN: '#2563eb', HUJAN: '#0284c7' };
     const al = rp.devAlert;
     const isNearAlert = Boolean(al && (al.state === 'PENDING' || al.state === 'CONFIRMED'));
+    const alertColor = isNearAlert ? (catBg[normalizeCategory(al.type)] || '#dc2626') : '#15803d';
+
+    if (!isVerified) {
+      const regBg = isNearAlert ? alertColor : '#15803d';
+      row.innerHTML = Array.from({ length: 8 }, (_, idx) => `<div class="led-px" style="background:${regBg};color:#ffffff;" title="Mode Reguler: LED simpel">${idx + 1}</div>`).join('');
+      if (note) {
+        if (isNearAlert) {
+          const catLbl = CATEGORY_META[normalizeCategory(al.type)]?.label || al.type;
+          note.textContent = `ALERT ${al.dist} m \u2022 ${catLbl} (Mode Reguler)`;
+          note.className = 'led-status-note is-alert';
+        } else {
+          note.textContent = 'Mode Reguler: pelaporan 6 tombol + alert simpel 400 m (tanpa peta segmen rute favorit).';
+          note.className = 'led-status-note';
+        }
+      }
+      return;
+    }
+
     const turn = isNearAlert ? (al.turn || 'LURUS') : 'LURUS';
     const chars = String(rp.rleds).padEnd(8, '.').slice(0, 8).split('');
     const hazardsAhead = [];
@@ -900,7 +915,7 @@
       const c = colorMap[ch] || colorMap['.'];
       if (ch !== '.') hazardsAhead.push(`Seg ${segNum} (${c.name})`);
       const dimSide = (turn === 'KANAN' && idx < 4) || (turn === 'KIRI' && idx >= 4);
-      const bg = isNearAlert && turn !== 'LURUS' && !dimSide ? (al.state === 'CONFIRMED' ? '#dc2626' : '#d97706') : c.bg;
+      const bg = isNearAlert && turn !== 'LURUS' && !dimSide ? alertColor : c.bg;
       return `<div class="led-px ${isHere ? 'is-here' : ''} ${dimSide ? 'is-dim' : ''}" style="background:${bg};color:${c.fg};" title="Segmen ${segNum}/8: ${c.name}${isHere ? ' (Posisi unit)' : ''}">${segNum}</div>`;
     }).join('');
 
@@ -927,13 +942,17 @@
     const counts = { HALANGAN: 0, MACET: 0, GENANGAN: 0, HUJAN: 0, CLEAR: state.clearedCount };
     let t100 = 0, t50 = 0;
     for (const h of state.hazards) { const c = normalizeCategory(h.type); if (counts[c] !== undefined) counts[c]++; if (computeTrustLevel(h).pct === 100) t100++; else t50++; }
-    document.getElementById('admin-kpi-grid').innerHTML = ['HALANGAN','MACET','GENANGAN','HUJAN','CLEAR'].map(k => {
-      const m = CATEGORY_META[k];
-      const filterable = k !== 'CLEAR';
-      const isSel = filterable && state.adminCatFilter === k;
-      const tagTxt = !filterable ? 'Terselesaikan' : (isSel ? 'Filter aktif' : 'Klik filter');
-      return `<article class="hw-stat-card glass-card ${filterable ? 'is-filterable' : ''} ${isSel ? 'is-selected' : ''}" ${filterable ? `data-admin-cat="${k}" role="button" tabindex="0"` : ''}><div class="hw-card-left"><span class="cat-icon-chip" style="background:${m.color};color:${m.fg};${m.border ? `border:1.5px solid ${m.border};` : ''}">${m.svg}</span><div><div class="hw-stat-label">${m.label}</div><span class="hw-btn-tag">${tagTxt}</span></div></div><div class="hw-stat-value">${counts[k]}</div></article>`;
-    }).join('');
+    const kpiSig = `${state.adminCatFilter}|${counts.HALANGAN}|${counts.MACET}|${counts.GENANGAN}|${counts.HUJAN}|${counts.CLEAR}`;
+    if (kpiSig !== lastAdminKpiSig) {
+      lastAdminKpiSig = kpiSig;
+      document.getElementById('admin-kpi-grid').innerHTML = ['HALANGAN','MACET','GENANGAN','HUJAN','CLEAR'].map(k => {
+        const m = CATEGORY_META[k];
+        const filterable = k !== 'CLEAR';
+        const isSel = filterable && state.adminCatFilter === k;
+        const tagTxt = !filterable ? 'Terselesaikan' : (isSel ? 'Filter aktif' : 'Klik filter');
+        return `<article class="hw-stat-card glass-card ${filterable ? 'is-filterable' : ''} ${isSel ? 'is-selected' : ''}" ${filterable ? `data-admin-cat="${k}" role="button" tabindex="0"` : ''}><div class="hw-card-left"><span class="cat-icon-chip" style="background:${m.color};color:${m.fg};${m.border ? `border:1.5px solid ${m.border};` : ''}">${m.svg}</span><div><div class="hw-stat-label">${m.label}</div><span class="hw-btn-tag">${tagTxt}</span></div></div><div class="hw-stat-value">${counts[k]}</div></article>`;
+      }).join('');
+    }
     const activeNodes = state.devices.filter(d => d.online && (!isVirtualSim(d) || state.simRunning)).length;
     document.getElementById('stat-trust-100').textContent = `${t100} titik`;
     document.getElementById('stat-trust-50').textContent = `${t50} titik`;
@@ -949,21 +968,25 @@
       ? `${state.hazards.length} laporan`
       : `${filteredHaz.length} ${CATEGORY_META[state.adminCatFilter]?.label || state.adminCatFilter}`;
     renderMarkersOnLayer(adminMarkersLayer, false);
-    renderRouteIntelligenceTable();
 
     const tbody = document.getElementById('admin-incident-tbody');
-    tbody.innerHTML = filteredHaz.length === 0
-      ? `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:20px;">${state.adminCatFilter === 'ALL' ? 'Tidak ada laporan aktif saat ini.' : `Tidak ada laporan ${CATEGORY_META[state.adminCatFilter]?.label || state.adminCatFilter} aktif saat ini.`}</td></tr>`
-      : filteredHaz.map((h, idx) => {
-          const m = CATEGORY_META[normalizeCategory(h.type)], t = computeTrustLevel(h), addr = resolveDetailedAddress(h.lat, h.lon), rep = h.reporter_id || h.last_reporter || 'Perangkat';
-          const hidVal = h.hid || h.id || `haz_${idx}`;
-          const wil = wilayahSurabaya(h.lat, h.lon);
-          const confirmBtn = t.pct < 100
-            ? `<button type="button" class="btn-confirm-row" data-hid="${hidVal}" data-lat="${h.lat}" data-lon="${h.lon}">Konfirmasi</button>`
-            : '';
-          const resolveBtn = `<button type="button" class="btn-resolve-row" data-hid="${hidVal}" data-lat="${h.lat}" data-lon="${h.lon}">Selesai</button>`;
-          return `<tr><td><div style="display:flex;align-items:center;gap:8px;font-weight:700;"><span class="cat-icon-chip" style="background:${m.color};color:${m.fg};">${m.svg}</span><span>${m.label}</span></div></td><td><div style="font-weight:600;">${addr}</div><div style="font-size:11px;color:var(--text-muted);margin-top:2px;">${wil} \u2022 ${formatRelativeTime(h.updated_at || h.created_at)}</div></td><td><strong>${formatReporter(rep)}</strong></td><td><span class="trust-badge-pill ${t.pct === 100 ? 'pill-100' : 'pill-50'}">${t.pct === 100 ? 'Terverifikasi' : 'Menunggu'} (${t.pct}%)</span><div style="font-size:11px;color:var(--text-muted);margin-top:3px;">${t.reporters} pelapor</div></td><td><div class="action-btn-group">${confirmBtn}${resolveBtn}</div></td></tr>`;
-        }).join('');
+    const tblSig = `${state.adminCatFilter}|${Math.floor(Date.now() / 15000)}|` + JSON.stringify(filteredHaz.map(h => [h.hid, h.type, h.lat, h.lon, h.sources || h.n, h.state, h.updated_at, addressCache.get(`${Number(h.lat).toFixed(4)},${Number(h.lon).toFixed(4)}`) || '']));
+    if (tblSig !== lastAdminTableSig) {
+      lastAdminTableSig = tblSig;
+      renderRouteIntelligenceTable();
+      tbody.innerHTML = filteredHaz.length === 0
+        ? `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:20px;">${state.adminCatFilter === 'ALL' ? 'Tidak ada laporan aktif saat ini.' : `Tidak ada laporan ${CATEGORY_META[state.adminCatFilter]?.label || state.adminCatFilter} aktif saat ini.`}</td></tr>`
+        : filteredHaz.map((h, idx) => {
+            const m = CATEGORY_META[normalizeCategory(h.type)], t = computeTrustLevel(h), addr = resolveDetailedAddress(h.lat, h.lon), rep = h.reporter_id || h.last_reporter || 'Perangkat';
+            const hidVal = h.hid || h.id || `haz_${idx}`;
+            const wil = wilayahSurabaya(h.lat, h.lon);
+            const confirmBtn = t.pct < 100
+              ? `<button type="button" class="btn-confirm-row" data-hid="${hidVal}" data-lat="${h.lat}" data-lon="${h.lon}">Konfirmasi</button>`
+              : '';
+            const resolveBtn = `<button type="button" class="btn-resolve-row" data-hid="${hidVal}" data-lat="${h.lat}" data-lon="${h.lon}">Selesai</button>`;
+            return `<tr><td><div style="display:flex;align-items:center;gap:8px;font-weight:700;"><span class="cat-icon-chip" style="background:${m.color};color:${m.fg};">${m.svg}</span><span>${m.label}</span></div></td><td><div style="font-weight:600;">${addr}</div><div style="font-size:11px;color:var(--text-muted);margin-top:2px;">${wil} \u2022 ${formatRelativeTime(h.updated_at || h.created_at)}</div></td><td><strong>${formatReporter(rep)}</strong></td><td><span class="trust-badge-pill ${t.pct === 100 ? 'pill-100' : 'pill-50'}">${t.pct === 100 ? 'Terverifikasi' : 'Menunggu'} (${t.pct}%)</span><div style="font-size:11px;color:var(--text-muted);margin-top:3px;">${t.reporters} pelapor</div></td><td><div class="action-btn-group">${confirmBtn}${resolveBtn}</div></td></tr>`;
+          }).join('');
+    }
 
     if (!tbody.dataset.delegated) {
       tbody.dataset.delegated = '1';
@@ -1207,25 +1230,52 @@
     else if (state.activeView === 'admin') renderAdminDashboard();
   }
 
+  function applyTelemetryPayload(hList, dList, previewObj, force = false) {
+    const nowMs = Date.now();
+    for (const [k, exp] of recentlyResolvedIds.entries()) if (exp <= nowMs) recentlyResolvedIds.delete(k);
+    const nextHaz = Array.isArray(hList)
+      ? hList.filter(h => String(h.state || '').toUpperCase() !== 'CLEAR' && !recentlyResolvedIds.has(String(h.hid || h.id || '')))
+      : state.hazards;
+    const nextDev = Array.isArray(dList) ? dList : state.devices;
+    const nextPreview = previewObj !== undefined ? previewObj : state.routePreview;
+    const sig = JSON.stringify([state.simRunning, nextHaz, nextDev, nextPreview]);
+    if (!force && sig === lastTelemetrySig) return;
+    lastTelemetrySig = sig;
+    state.hazards = nextHaz;
+    state.devices = nextDev;
+    state.routePreview = nextPreview;
+    renderAll();
+  }
+
   async function fetchTelemetry(force = false) {
-    if (!force && (document.hidden || state.activeView === 'landing')) return;
+    if (!force && (document.hidden || state.activeView === 'landing' || telemetryInFlight)) return;
+    telemetryInFlight = true;
     try {
       const [hR, dR] = await Promise.all([fetch('/api/hazards'), fetch('/api/devices')]);
       const hJ = await hR.json(), dJ = await dR.json();
-      const nowMs = Date.now();
-      for (const [k, exp] of recentlyResolvedIds.entries()) if (exp <= nowMs) recentlyResolvedIds.delete(k);
-      const nextHaz = (hJ && Array.isArray(hJ.hazards))
-        ? hJ.hazards.filter(h => String(h.state || '').toUpperCase() !== 'CLEAR' && !recentlyResolvedIds.has(String(h.hid || h.id || '')))
-        : state.hazards;
-      const nextDev = (dJ && Array.isArray(dJ.devices)) ? dJ.devices : state.devices;
-      const nextPreview = (hJ && 'route_preview' in hJ) ? hJ.route_preview : state.routePreview;
-      const sig = JSON.stringify([state.simRunning, nextHaz, nextDev, nextPreview]);
-      if (!force && sig === lastTelemetrySig) return;
-      lastTelemetrySig = sig;
-      state.hazards = nextHaz;
-      state.devices = nextDev;
-      state.routePreview = nextPreview;
-      renderAll();
+      applyTelemetryPayload(
+        hJ && Array.isArray(hJ.hazards) ? hJ.hazards : null,
+        dJ && Array.isArray(dJ.devices) ? dJ.devices : null,
+        hJ && 'route_preview' in hJ ? hJ.route_preview : undefined,
+        force
+      );
+    } catch {}
+    finally { telemetryInFlight = false; }
+  }
+
+  function connectEventStream() {
+    if (typeof EventSource === 'undefined' || sseSource) return;
+    try {
+      sseSource = new EventSource('/api/events');
+      sseSource.onopen = () => { sseConnected = true; };
+      sseSource.onmessage = (ev) => {
+        if (document.hidden || state.activeView === 'landing') return;
+        try {
+          const d = JSON.parse(ev.data);
+          applyTelemetryPayload(d.hazards, d.devices, d.route_preview, false);
+        } catch {}
+      };
+      sseSource.onerror = () => { sseConnected = false; };
     } catch {}
   }
 
@@ -1281,16 +1331,27 @@
         adminMap.on('click', async (e) => {
           if (!state.dropHazardMode) return;
           const nowClick = Date.now();
-          if (nowClick - lastDropHazardMs < 500) return;
+          if (nowClick - lastDropHazardMs < 400) return;
           lastDropHazardMs = nowClick;
           const cat = document.getElementById('admin-drop-type')?.value || 'MACET';
+          // 0ms optimistic pin drop so map reacts instantly on click
+          const tempId = `opt_${nowClick}`;
+          state.hazards = [
+            ...state.hazards,
+            { hid: tempId, id: tempId, type: cat, lat: e.latlng.lat, lon: e.latlng.lng, state: 'CONFIRMED', trust_pct: 100, sources: 2, n: 2, reporter_id: 'admin-uji', created_at: nowClick, updated_at: nowClick }
+          ];
+          lastAdminTableSig = '';
+          renderAll();
+          showScenarioFeedback(`Laporan uji ${CATEGORY_META[cat]?.label || cat} ditambahkan di peta.`);
           const res = await fetch('/api/admin/hazards/inject', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ lat: e.latlng.lat, lon: e.latlng.lng, type: cat, confirm: true })
           }).catch(() => null);
-          if (res && res.ok) {
-            showScenarioFeedback(`Laporan uji ${CATEGORY_META[cat]?.label || cat} ditambahkan di peta.`);
+          const data = res && res.ok ? await res.json().catch(() => null) : null;
+          if (data && Array.isArray(data.hazards)) {
+            applyTelemetryPayload(data.hazards, null, data.route_preview, true);
+          } else {
             fetchTelemetry(true);
           }
         });
@@ -1546,9 +1607,9 @@
     const icon = t === 'dark' ? SUN_SVG : MOON_SVG, lbl = t === 'dark' ? 'Terang' : 'Gelap';
     document.getElementById('theme-icon').innerHTML = icon; document.getElementById('theme-label').textContent = lbl;
     document.getElementById('admin-theme-icon').innerHTML = icon; document.getElementById('admin-theme-label').textContent = lbl;
-    if (publicMap) applyMinimalistBaseTiles(publicMap, publicBaseLayers);
-    if (adminMap) applyMinimalistBaseTiles(adminMap, adminBaseLayers);
-    if (rbMap) applyMinimalistBaseTiles(rbMap, rbBaseLayers);
+    if (publicMap) { applyMinimalistBaseTiles(publicMap, publicBaseLayers); publicMap.invalidateSize(false); }
+    if (adminMap) { applyMinimalistBaseTiles(adminMap, adminBaseLayers); adminMap.invalidateSize(false); }
+    if (rbMap) { applyMinimalistBaseTiles(rbMap, rbBaseLayers); rbMap.invalidateSize(false); }
     if (redrawBeamsStatic) redrawBeamsStatic();
   }
 
@@ -1815,5 +1876,6 @@
   initBeamsBackground();
   startHeroWordRotator();
   showView('landing');
-  setInterval(() => fetchTelemetry(false), 4000);
+  connectEventStream();
+  setInterval(() => { if (!sseConnected) fetchTelemetry(false); }, 3500);
 })();
