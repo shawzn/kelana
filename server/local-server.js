@@ -178,6 +178,8 @@ const mqttClient = mqtt.connect(MQTT_URL, {
 mqttClient.on('connect', () => {
   console.log(`[MQTT] Connected to ${MQTT_URL}`);
   mqttClient.subscribe(['kelana/v1/dev/+/status', 'kelana/v1/dev/+/pos', 'kelana/v1/dev/+/report'], { qos: 1 });
+  // Kill any orphaned simulator processes left from previous server runs
+  mqttClient.publish('kelana/v1/sim/control', JSON.stringify({ stop: true, ts: Date.now() }), { qos: 1 });
 });
 mqttClient.on('error', (err) => console.error(`[MQTT] Error: ${err.message}`));
 
@@ -329,6 +331,7 @@ function buildRouteStatusPreview() {
 function evaluateAlertForDevice(dev) {
   if (!dev || !dev.online || dev.fix === false || typeof dev.last_lat !== 'number') return;
   const now = Date.now();
+  if (dev.demo_alert_until && now < dev.demo_alert_until) return;
   const a = runtimeConfig.alert;
   let best = null;
   let mode = 'FREE';
@@ -584,6 +587,7 @@ mqttClient.on('message', (topic, payload) => {
       last_seen: now,
     };
     devices.set(devId, dev);
+    maybeAdvancePhysicalWindow(dev);
     evaluateAlertForDevice(dev);
     broadcastState(false);
   } else if (kind === 'report') {
@@ -676,11 +680,102 @@ function getPhysicalDevices() {
   const known = Array.from(devices.values()).filter((d) => !d.id.startsWith('sim-')).map((d) => d.id).sort();
   return known.length ? known : ['kl-b1c6a0'];
 }
+const physicalRouteWindows = new Map(); // devId -> { trackName, pts, speedKmh, windowEndM, totalM, lastAdvanceMs }
+
+function perpDistM(p, a, b) {
+  const cosLat = Math.max(0.1, Math.cos(a[0] * RAD));
+  const ax = a[1] * 111320 * cosLat, ay = a[0] * 111320;
+  const bx = b[1] * 111320 * cosLat, by = b[0] * 111320;
+  const px = p[1] * 111320 * cosLat, py = p[0] * 111320;
+  const dx = bx - ax, dy = by - ay;
+  const l2 = dx * dx + dy * dy;
+  const t = l2 > 0.01 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+function simplifyPolylineMax(pts, maxN = 22) {
+  if (!Array.isArray(pts) || pts.length <= 2) return pts || [];
+  const roundPt = (p) => [Number(Number(p[0]).toFixed(5)), Number(Number(p[1]).toFixed(5))];
+  if (pts.length <= maxN) return pts.map(roundPt);
+  // Iteratively select the vertex with largest perpendicular deviation (exact corner preservation)
+  const keep = new Set([0, pts.length - 1]);
+  while (keep.size < maxN) {
+    const sorted = Array.from(keep).sort((a, b) => a - b);
+    let bestIdx = -1, bestDist = -1;
+    for (let s = 0; s < sorted.length - 1; s++) {
+      const i0 = sorted[s], i1 = sorted[s + 1];
+      for (let k = i0 + 1; k < i1; k++) {
+        const d = perpDistM(pts[k], pts[i0], pts[i1]);
+        if (d > bestDist) { bestDist = d; bestIdx = k; }
+      }
+    }
+    if (bestIdx === -1 || bestDist < 1.5) break;
+    keep.add(bestIdx);
+  }
+  return Array.from(keep).sort((a, b) => a - b).map((i) => roundPt(pts[i]));
+}
+function slicePolylineWindow(pts, startM, windowM = 3800) {
+  const totalM = Math.max(1, calcPathKm(pts) * 1000);
+  const sM = Math.max(0, Math.min(Math.max(0, totalM - 80), Number(startM) || 0));
+  const eM = Math.min(totalM, sM + windowM);
+  const out = [];
+  let acc = 0;
+  const interp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  for (let i = 1; i < pts.length; i++) {
+    const seg = haversineM(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
+    const nextAcc = acc + seg;
+    if (out.length === 0 && nextAcc >= sM) {
+      const t = seg > 0.1 ? Math.max(0, Math.min(1, (sM - acc) / seg)) : 0;
+      out.push(interp(pts[i - 1], pts[i], t));
+    }
+    if (out.length > 0 && nextAcc < eM) {
+      out.push(pts[i]);
+    }
+    if (out.length > 0 && nextAcc >= eM) {
+      const t = seg > 0.1 ? Math.max(0, Math.min(1, (eM - acc) / seg)) : 1;
+      out.push(interp(pts[i - 1], pts[i], t));
+      break;
+    }
+    acc = nextAcc;
+  }
+  if (out.length < 2) return { slicePts: pts.slice(-2), windowStartM: sM, windowEndM: totalM, totalM };
+  return { slicePts: out, windowStartM: sM, windowEndM: eM, totalM };
+}
 function sendPhysicalCmd(devId, trackName, pts, speedKmh = 24, startM = 0) {
-  const compact = downsamplePts(pts, 18);
+  const { slicePts, windowStartM, windowEndM, totalM } = slicePolylineWindow(pts, startM, 3800);
+  const compact = simplifyPolylineMax(slicePts, 22);
+  const fitsWholeRoute = windowStartM <= 5 && windowEndM >= totalM - 5;
+  if (!fitsWholeRoute) {
+    physicalRouteWindows.set(devId, { trackName, pts, speedKmh, windowEndM, totalM, lastAdvanceMs: Date.now() });
+  } else {
+    physicalRouteWindows.delete(devId);
+  }
+  const dev = devices.get(devId);
+  if (dev && compact.length >= 1) {
+    dev.online = true;
+    dev.sim_mode = true;
+    dev.fix = true;
+    dev.last_lat = compact[0][0];
+    dev.last_lon = compact[0][1];
+    dev.last_spd = speedKmh;
+    dev.last_seen = Date.now();
+  }
   mqttClient.publish(`kelana/v1/dev/${devId}/cmd`, JSON.stringify({
-    v: 1, sim: true, track: trackName, speed_kmh: speedKmh, start_m: startM, loop: true, pts: compact,
+    v: 1, sim: true, track: trackName, speed_kmh: speedKmh, start_m: 0, loop: fitsWholeRoute, pts: compact,
   }), { qos: 1 });
+  return compact[0] || null;
+}
+function maybeAdvancePhysicalWindow(dev) {
+  if (!dev || !dev.online || !dev.sim_mode || typeof dev.last_lat !== 'number') return;
+  const win = physicalRouteWindows.get(dev.id);
+  if (!win) return;
+  const now = Date.now();
+  if (now - win.lastAdvanceMs < 4000) return;
+  const proj = projectOntoPolyline(win.pts, dev.last_lat, dev.last_lon);
+  if (!proj) return;
+  if (proj.distAlongM >= win.windowEndM - 300) {
+    const nextStartM = win.windowEndM >= win.totalM - 50 ? 0 : Math.max(0, proj.distAlongM - 20);
+    sendPhysicalCmd(dev.id, win.trackName, win.pts, dev.last_spd > 2 ? dev.last_spd : win.speedKmh, nextStartM);
+  }
 }
 function clearSimulatedHazards() {
   const now = Date.now();
@@ -757,26 +852,32 @@ function reverseGeocodeStreet(lat, lon) {
 }
 
 // ---------- Simulator process helpers ----------
+let simRunSeq = 0;
 function startSimulator(count = 8, routeIds = [], extraFlags = []) {
   stopSimulator(true);
-  const simArgs = [SIM_SCRIPT, 'crowd', '--broker', MQTT_URL, '--count', String(count)];
+  const runId = `run_${Date.now()}_${++simRunSeq}`;
+  const simArgs = [SIM_SCRIPT, 'crowd', '--broker', MQTT_URL, '--count', String(count), '--run-id', runId];
   if (Array.isArray(routeIds) && routeIds.length > 0) {
     simArgs.push('--routes', routeIds.join(','));
   }
   if (Array.isArray(extraFlags) && extraFlags.length) simArgs.push(...extraFlags);
-  simProc = spawn(process.execPath, simArgs, {
+  const proc = spawn(process.execPath, simArgs, {
     cwd: path.dirname(SIM_SCRIPT),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  simProc.stdout.on('data', (d) => process.stdout.write(`[SIM] ${d}`));
-  simProc.stderr.on('data', (d) => process.stderr.write(`[SIM-ERR] ${d}`));
-  simProc.on('exit', () => { simProc = null; });
+  simProc = proc;
+  proc.stdout.on('data', (d) => process.stdout.write(`[SIM] ${d}`));
+  proc.stderr.on('data', (d) => process.stderr.write(`[SIM-ERR] ${d}`));
+  proc.on('exit', () => { if (simProc === proc) simProc = null; });
 }
 
 function stopSimulator(clearSimHaz = true) {
   clearScenarioTimers();
+  try {
+    mqttClient.publish('kelana/v1/sim/control', JSON.stringify({ stop: true, ts: Date.now() }), { qos: 1 });
+  } catch {}
   if (simProc) {
-    try { simProc.kill(); } catch {}
+    try { simProc.kill('SIGTERM'); } catch {}
     simProc = null;
   }
   for (const [id, d] of devices.entries()) {
@@ -787,6 +888,8 @@ function stopSimulator(clearSimHaz = true) {
   }
   if (clearSimHaz) clearSimulatedHazards();
 }
+process.on('SIGINT', () => { stopSimulator(false); process.exit(0); });
+process.on('SIGTERM', () => { stopSimulator(false); process.exit(0); });
 
 // ---------- HTTP Helpers ----------
 const MIME = {
@@ -1212,6 +1315,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (method === 'POST' && p === '/api/admin/scenarios/stop') {
     stopSimulator(true);
+    physicalRouteWindows.clear();
     for (const devId of getPhysicalDevices()) {
       mqttClient.publish(`kelana/v1/dev/${devId}/cmd`, JSON.stringify({ v: 1, sim: false }), { qos: 1 });
     }
@@ -1274,6 +1378,122 @@ const server = http.createServer(async (req, res) => {
     handleReport('admin-01', { type: 'CLEAR', lat: b.lat, lon: b.lon });
     handleReport('admin-02', { type: 'CLEAR', lat: b.lat, lon: b.lon });
     return sendJson(res, 200, { ok: true });
+  }
+  const devCmdMatch = p.match(/^\/api\/admin\/devices\/([^/]+)\/cmd$/);
+  if (method === 'POST' && devCmdMatch) {
+    const devId = decodeURIComponent(devCmdMatch[1]);
+    const b = await readJsonBody(req);
+    const action = String(b.action || '');
+    const dev = devices.get(devId);
+    const now = Date.now();
+    if (action === 'sim_on' || action === 'sim_off') {
+      const enable = action === 'sim_on';
+      const spd = Number(b.speed_kmh || 24);
+      let startPt = null;
+      if (enable) {
+        const routes = loadRoutesFile();
+        const rid = (b.routeId && routes[b.routeId]) ? b.routeId : (activeRouteId && routes[activeRouteId] ? activeRouteId : Object.keys(routes)[0]);
+        const pts = rid ? routes[rid]?.waypoints : null;
+        if (pts && pts.length >= 2) {
+          activeRouteId = rid;
+          activeTracks = [pts];
+          startPt = sendPhysicalCmd(devId, rid, pts, spd, 0);
+        } else {
+          mqttClient.publish(`kelana/v1/dev/${devId}/cmd`, JSON.stringify({ v: 1, sim: true, speed_kmh: spd }), { qos: 1 });
+          if (dev) { dev.sim_mode = true; dev.last_seen = now; }
+        }
+      } else {
+        mqttClient.publish(`kelana/v1/dev/${devId}/cmd`, JSON.stringify({ v: 1, sim: false }), { qos: 1 });
+        physicalRouteWindows.delete(devId);
+        if (dev) { dev.sim_mode = false; dev.last_seen = now; }
+      }
+      if (dev) evaluateAlertForDevice(dev);
+      broadcastState(true);
+      return sendJson(res, 200, { ok: true, devId, action, activeTracks, lat: startPt?.[0] ?? dev?.last_lat, lon: startPt?.[1] ?? dev?.last_lon });
+    }
+    if (action === 'set_speed') {
+      const spd = Math.max(0, Math.min(80, Number(b.speed_kmh ?? 24)));
+      mqttClient.publish(`kelana/v1/dev/${devId}/cmd`, JSON.stringify({ v: 1, speed_kmh: spd }), { qos: 1 });
+      const win = physicalRouteWindows.get(devId);
+      if (win && spd > 0) win.speedKmh = spd;
+      if (dev) { dev.last_spd = spd; dev.last_seen = now; }
+      broadcastState(true);
+      return sendJson(res, 200, { ok: true, devId, speed_kmh: spd });
+    }
+    if (action === 'spawn_route') {
+      const routes = loadRoutesFile();
+      const rid = b.routeId && routes[b.routeId] ? b.routeId : (activeRouteId && routes[activeRouteId] ? activeRouteId : Object.keys(routes)[0]);
+      const r = rid ? routes[rid] : null;
+      const pts = r?.waypoints || [];
+      if (pts.length < 2) return sendJson(res, 400, { ok: false, error: 'Rute tidak ditemukan.' });
+      const totalM = Math.max(300, calcPathKm(pts) * 1000);
+      let startM = Math.round(totalM * (Math.max(0, Math.min(95, Number(b.start_pct || 0))) / 100));
+      if (Number.isFinite(Number(b.lat)) && Number.isFinite(Number(b.lon))) {
+        const proj = projectOntoPolyline(pts, Number(b.lat), Number(b.lon));
+        if (proj) startM = Math.round(proj.distAlongM);
+      }
+      const spd = Math.max(0, Math.min(80, Number(b.speed_kmh ?? 24)));
+      activeRouteId = rid;
+      activeTracks = [pts];
+      const startPt = sendPhysicalCmd(devId, rid, pts, spd, startM);
+      if (dev) evaluateAlertForDevice(dev);
+      broadcastState(true);
+      return sendJson(res, 200, { ok: true, devId, routeId: rid, start_m: startM, speed_kmh: spd, activeTracks, lat: startPt?.[0], lon: startPt?.[1] });
+    }
+    if (action === 'test_alert') {
+      const type = ['HALANGAN', 'MACET', 'GENANGAN', 'HUJAN'].includes(String(b.alertType || '').toUpperCase())
+        ? String(b.alertType).toUpperCase() : 'HALANGAN';
+      const turn = ['LURUS', 'KIRI', 'KANAN'].includes(String(b.turn || '').toUpperCase())
+        ? String(b.turn).toUpperCase() : 'LURUS';
+      const stateVal = String(b.state || 'CONFIRMED').toUpperCase() === 'PENDING' ? 'PENDING' : 'CONFIRMED';
+      const dist = Math.max(50, Math.min(650, Number(b.dist || 150)));
+      const ch = HAZ_CHAR[type] || 'H';
+      const payload = {
+        v: 1, state: stateVal, hid: 'demo_test', type, dist, turn,
+        rleds: ch.repeat(8), dev_seg: dev?.last_alert?.dev_seg || 1,
+      };
+      if (dev) dev.demo_alert_until = now + 8000;
+      publishAlert(devId, payload, true);
+      broadcastState(true);
+      return sendJson(res, 200, { ok: true, devId, demo_alert: payload, hold_ms: 8000 });
+    }
+    if (action === 'test_clear') {
+      if (dev) dev.demo_alert_until = 0;
+      const payload = {
+        v: 1, state: 'CLEAR', hid: '', type: '', dist: 0, turn: 'LURUS',
+        rleds: '........', dev_seg: dev?.last_alert?.dev_seg || 0,
+      };
+      publishAlert(devId, payload, true);
+      broadcastState(true);
+      return sendJson(res, 200, { ok: true, devId, cleared: true });
+    }
+    return sendJson(res, 400, { ok: false, error: 'Aksi tidak dikenal.' });
+  }
+  if (method === 'POST' && p === '/api/admin/sim/spawn-at') {
+    const b = await readJsonBody(req);
+    const routes = loadRoutesFile();
+    const allKeys = Object.keys(routes).filter((k) => Array.isArray(routes[k]?.waypoints) && routes[k].waypoints.length >= 2);
+    if (!allKeys.length) return sendJson(res, 400, { ok: false, error: 'Belum ada rute tersimpan.' });
+    const reqRid = String(b.routeId || '').trim();
+    const rid = (reqRid && reqRid !== '__all__' && routes[reqRid]?.waypoints?.length >= 2)
+      ? reqRid
+      : (activeRouteId && routes[activeRouteId]?.waypoints?.length >= 2 ? activeRouteId : allKeys[0]);
+    const pts = routes[rid].waypoints;
+    const totalM = Math.max(300, calcPathKm(pts) * 1000);
+    let startM = 0;
+    if (Number.isFinite(Number(b.lat)) && Number.isFinite(Number(b.lon))) {
+      const proj = projectOntoPolyline(pts, Number(b.lat), Number(b.lon));
+      if (proj) startM = Math.round(proj.distAlongM);
+    }
+    const count = Math.max(1, Math.min(6, Number(b.count || 2)));
+    const dirMode = ['same', 'opposite', 'mixed'].includes(b.dirMode) ? b.dirMode : 'same';
+    const starts = Array.from({ length: count }, (_, idx) => Math.max(0, Math.min(Math.round(totalM - 30), startM - idx * 120)));
+    activeScenarioId = 'custom_start';
+    activeRouteId = rid;
+    activeTracks = [pts];
+    startSimulator(count, [rid], ['--no-random', '--dir-mode', dirMode, '--start-m', starts.join(',')]);
+    broadcastState(true);
+    return sendJson(res, 200, { ok: true, routeId: rid, routeName: routes[rid].name || rid, start_m: startM, count, activeTracks });
   }
   if (method === 'GET' && p === '/api/history/incidents') {
     const range = url.searchParams.get('range') || '24h';

@@ -3,3 +3,8 @@ node_modules/
 .DS_Store
 __pycache__/
 server/data/
+firmware/.pio/
+firmware/include/secrets.h
+kelana-remotion/out/
+kelana-remotion/.remotion/
+kelana-remotion/public/sfx/*.wav

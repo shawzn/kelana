@@ -40,6 +40,7 @@ const NO_RANDOM_REPORTS = args.includes('--no-random');
 const DIR_MODE = getArg('--dir-mode', 'mixed'); // mixed | same | opposite
 const START_M_RAW = getArg('--start-m', '');
 const START_M_LIST = START_M_RAW ? START_M_RAW.split(',').map((s) => Number(s.trim())).filter((n) => Number.isFinite(n) && n >= 0) : [];
+const RUN_ID = getArg('--run-id', `sim_${Date.now()}_${process.pid}`);
 
 function buildPolylineMetrics(waypoints) {
   const cumDist = [0];
@@ -428,7 +429,19 @@ async function runDemo1Scenario(client) {
 
 const client = mqtt.connect(BROKER_URL);
 client.on('error', (err) => console.error('[SIM MQTT ERROR]', err.message));
+client.on('message', (topic, buf) => {
+  if (topic !== 'kelana/v1/sim/control') return;
+  try {
+    const msg = JSON.parse(buf.toString('utf8'));
+    if (msg.stop || (msg.runId && msg.runId !== RUN_ID)) {
+      client.end(true);
+      process.exit(0);
+    }
+  } catch {}
+});
 client.once('connect', () => {
+  client.subscribe('kelana/v1/sim/control', { qos: 1 });
+  client.publish('kelana/v1/sim/control', JSON.stringify({ runId: RUN_ID, ts: Date.now() }), { qos: 1 });
   if (mode === 'scenario' && args[1] === 'demo1') {
     runDemo1Scenario(client);
   } else {

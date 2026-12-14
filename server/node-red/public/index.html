@@ -7,7 +7,7 @@
   <title>kelana — Sistem Telemetri &amp; Peringatan Kondisi Jalan</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Ccircle cx='16' cy='16' r='10' fill='none' stroke='%23ffffff' stroke-width='2.2'/%3E%3Cpolygon points='20.8,11.2 18.2,18.2 11.2,20.8 13.8,13.8' fill='%2322c55e'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/vendor/leaflet.css" />
-  <link rel="stylesheet" href="/styles.css?v=99" />
+  <link rel="stylesheet" href="/styles.css?v=106" />
 </head>
 <body>
   <section id="landing-view" class="landing-view">
@@ -26,7 +26,7 @@
           <button type="button" class="hero-tab-link" data-home-tab="about">Cara Kerja</button>
           <button type="button" class="hero-tab-link" data-home-tab="device">Perangkat</button>
         </div>
-        <button type="button" id="open-admin-login-btn" class="hero-admin-btn">Panel Dinas</button>
+        <button type="button" id="open-admin-login-btn" class="hero-admin-btn">Admin</button>
       </nav>
     </header>
 
@@ -36,7 +36,7 @@
         <span class="hero-static-line">Real-Time dari</span>
         <span class="hero-rotator-slot" aria-live="polite"><span id="hero-rotating-word" class="hero-underline">Kemacetan</span></span>
       </h1>
-      <p class="hero-subtitle">Platform telemetri kendaraan untuk pelaporan insiden, kepadatan lalu lintas, genangan, dan cuaca hujan dengan validasi spasial serta peringatan dini searah.</p>
+      <p class="hero-subtitle">Lapor insiden, macet, genangan, dan hujan secara real-time dengan peringatan searah.</p>
       <div class="hero-actions">
         <button type="button" id="enter-portal-btn" class="btn-open-portal">
           <span>Buka Peta Langsung</span>
@@ -48,13 +48,13 @@
     <section id="home-panel-about" class="home-content-sheet hidden home-subpanel">
       <div class="sheet-container">
         <div class="sheet-header">
-          <h2 class="sheet-title">Mekanisme Validasi Spasial &amp; Peringatan Prediktif</h2>
-          <p class="sheet-lead">Setiap perangkat mengumpulkan telemetri posisi, arah pergerakan, serta pembacaan sensor cuaca untuk menghasilkan informasi kondisi jalan yang terverifikasi.</p>
+          <h2 class="sheet-title">Cara Kerja Validasi &amp; Peringatan</h2>
+          <p class="sheet-lead">Perangkat mengirim posisi, arah, dan data sensor untuk memvalidasi kondisi jalan.</p>
         </div>
         <div class="about-grid">
-          <article class="glass-info-card"><h3>Input Tombol Fisik</h3><p>Pengendara menekan satu tombol berkode warna untuk mengirim laporan insiden, kepadatan, genangan, atau cuaca hujan lengkap dengan koordinat GPS dan arah laju.</p></article>
-          <article class="glass-info-card"><h3>Verifikasi Multi-Pelapor</h3><p>Validitas laporan dihitung dari jumlah pelapor searah, kecocokan kecepatan GPS, serta dukungan sensor hujan LM393 sebelum berstatus Terverifikasi (100%).</p></article>
-            <article class="glass-info-card"><h3>Profil Rute &amp; Alert Dini</h3><p>Sistem merekam pola lintasan harian tiap perangkat untuk memetakan wilayah Surabaya yang rawan gangguan dan memancarkan peringatan dini searah.</p></article>
+          <article class="glass-info-card"><h3>Tombol Fisik</h3><p>Tekan tombol warna untuk lapor insiden, macet, genangan, atau hujan beserta posisi GPS.</p></article>
+          <article class="glass-info-card"><h3>Validasi Multi-Unit</h3><p>Sistem gabungkan laporan searah dan sensor hujan LM393 hingga status Valid (100%).</p></article>
+          <article class="glass-info-card"><h3>Peringatan Searah</h3><p>Hanya pengendara yang menuju titik gangguan menerima peringatan LED dan buzzer.</p></article>
         </div>
         <div class="sheet-footer-cta"><button type="button" class="btn-open-portal" data-open-portal-trigger><span>Buka Peta Langsung</span></button></div>
       </div>
@@ -63,26 +63,26 @@
     <section id="home-panel-device" class="home-content-sheet hidden home-subpanel">
       <div class="sheet-container">
         <div class="sheet-header">
-          <h2 class="sheet-title">Spesifikasi Perangkat &amp; Protokol Komunikasi</h2>
+          <h2 class="sheet-title">Perangkat &amp; Alur Data</h2>
         </div>
         <div class="device-layout-grid">
           <div class="glass-info-card">
-            <h3 class="card-section-heading">Komponen Perangkat Keras</h3>
+            <h3 class="card-section-heading">Perangkat Keras</h3>
             <ul class="spec-list">
-              <li><span class="spec-key">Unit Pemroses</span><span class="spec-val">ESP32 Dual-Core 240 MHz (Wi-Fi 2,4 GHz)</span></li>
-              <li><span class="spec-key">Penerima GNSS</span><span class="spec-val">u-blox NEO-6M (Posisi, Kecepatan, Arah Laju)</span></li>
-              <li><span class="spec-key">Sensor &amp; Aktuator</span><span class="spec-val">Sensor Hujan LM393, Strip LED WS2812, Buzzer Peringatan</span></li>
-              <li><span class="spec-key">6 Tombol Fisik</span><span class="spec-val">Merah (Insiden), Kuning (Macet), Biru (Genangan), Putih (Hujan), Hijau (Aman/Selesai), Hitam (Mute &amp; Simulasi)</span></li>
-              <li><span class="spec-key">Protokol Komunikasi</span><span class="spec-val">MQTT TCP 1883 (QoS 1, Antrean Offline, Last Will &amp; Testament)</span></li>
+              <li><span class="spec-key">Mikrokontroler</span><span class="spec-val">ESP32 Dual-Core 240 MHz (Wi-Fi 2,4 GHz)</span></li>
+              <li><span class="spec-key">GPS</span><span class="spec-val">u-blox NEO-6M (posisi, kecepatan, arah)</span></li>
+              <li><span class="spec-key">Sensor &amp; Output</span><span class="spec-val">Sensor Hujan LM393, 8-LED WS2812, Buzzer</span></li>
+              <li><span class="spec-key">6 Tombol Fisik</span><span class="spec-val">Merah Insiden · Kuning Macet · Biru Genangan · Putih Hujan · Hijau Aman · Hitam Mute/Standby/Sim</span></li>
+              <li><span class="spec-key">Protokol</span><span class="spec-val">MQTT TCP 1883 (QoS 1, antrean offline, LWT)</span></li>
             </ul>
           </div>
           <div class="glass-info-card">
-            <h3 class="card-section-heading">Siklus Pemrosesan Data</h3>
+            <h3 class="card-section-heading">Alur Data</h3>
             <ol class="workflow-steps">
-              <li><span class="step-num">01</span><div><strong>Akuisisi Sensor</strong><p>Perangkat membaca posisi GPS, kecepatan, arah gerak, dan status sensor hujan saat tombol ditekan.</p></div></li>
-              <li><span class="step-num">02</span><div><strong>Pengiriman MQTT QoS 1</strong><p>Paket data dikirim ke broker dengan antrean offline otomatis apabila sinyal terputus sementara.</p></div></li>
-              <li><span class="step-num">03</span><div><strong>Agregasi &amp; Validasi</strong><p>Laporan dalam radius 50 m dengan arah sejalan digabungkan untuk menaikkan status dari Menunggu (50%) menjadi Terverifikasi (100%).</p></div></li>
-              <li><span class="step-num">04</span><div><strong>Penyelesaian di Lapangan</strong><p>Gangguan ditutup secara mandiri oleh pengendara melalui tombol Hijau (Aman) atau konfirmasi petugas Dinas.</p></div></li>
+              <li><span class="step-num">01</span><div><strong>Akuisisi Sensor</strong><p>Perangkat baca posisi GPS, arah laju, dan sensor hujan saat tombol ditekan.</p></div></li>
+              <li><span class="step-num">02</span><div><strong>Kirim MQTT</strong><p>Kirim paket QoS 1 ke broker. Simpan ke antrean lokal saat sinyal putus.</p></div></li>
+              <li><span class="step-num">03</span><div><strong>Validasi Spasial</strong><p>Gabungkan laporan searah radius 50 m dari 50% menjadi 100%.</p></div></li>
+              <li><span class="step-num">04</span><div><strong>Tutup Gangguan</strong><p>Tutup laporan lewat tombol Hijau atau konfirmasi admin.</p></div></li>
             </ol>
           </div>
         </div>
@@ -101,10 +101,25 @@
         <span class="live-status-pill"><span class="live-dot"></span><span>Live</span></span>
       </div>
       <div class="topbar-right">
-        <button type="button" id="back-to-admin-btn" class="btn-glass-pill hidden">Panel Dinas</button>
-        <button type="button" id="theme-toggle-btn" class="btn-glass-pill"><span id="theme-icon"></span><span id="theme-label">Gelap</span></button>
+        <button type="button" id="back-to-admin-btn" class="btn-glass-pill hidden">Admin</button>
+        <button type="button" id="portal-help-btn" class="btn-glass-pill btn-help-pill" aria-expanded="false" aria-controls="portal-help-popover" aria-label="Panduan" title="Panduan">?</button>
+        <button type="button" id="theme-toggle-btn" class="btn-glass-pill btn-icon-pill" aria-label="Ganti tema" title="Mode Gelap"><span id="theme-icon"></span></button>
       </div>
     </header>
+    <div id="portal-help-popover" class="help-popover glass-surface hidden" role="dialog" aria-label="Panduan Portal">
+      <div class="help-popover-head">
+        <strong>Panduan Portal</strong>
+        <button type="button" class="jit-close-btn" data-close-popover="portal-help-popover" aria-label="Tutup">✕</button>
+      </div>
+      <ol class="help-steps">
+        <li><strong>Filter:</strong> Klik kartu kategori untuk sorot pin di peta.</li>
+        <li><strong>Fokus:</strong> Klik laporan untuk arahkan peta ke lokasi.</li>
+        <li><strong>Validasi:</strong> <code>50%</code> = 1 pelapor. <code>100%</code> = ≥2 pelapor atau petugas.</li>
+      </ol>
+      <div class="help-popover-foot">
+        <button type="button" class="btn-preset-sm" data-jit-reset>Ulangi Tips</button>
+      </div>
+    </div>
 
     <aside id="portal-sidebar" class="gmaps-sidebar glass-surface">
       <button type="button" id="mobile-sheet-grabber" class="mobile-sheet-grabber" aria-label="Buka atau tutup panel">
@@ -112,44 +127,48 @@
       </button>
       <div class="sidebar-top-summary">
         <div class="summary-text-wrap">
-          <h2 class="sidebar-heading" id="viewport-scope-label">Kota Surabaya (Seluruh Peta)</h2>
-          <p class="sidebar-subtext" id="portal-summary-text">Menyinkronkan data perangkat...</p>
+          <h2 class="sidebar-heading" id="viewport-scope-label">Surabaya</h2>
+          <p class="sidebar-subtext" id="portal-summary-text">Menyinkronkan...</p>
         </div>
         <div class="sidebar-head-actions">
-          <button type="button" id="recenter-map-btn" class="btn-icon-sm" title="Pusatkan Peta Surabaya">
+          <button type="button" id="recenter-map-btn" class="btn-icon-sm" aria-label="Pusatkan peta" title="Pusatkan peta">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3"></path></svg>
           </button>
         </div>
       </div>
       <div class="vp-scope-head">
-        <span class="vp-scope-caption" id="vp-scope-caption">Area peta (klik kategori untuk filter):</span>
-        <button type="button" id="portal-reset-filter-btn" class="filter-reset-chip hidden">Tampilkan Semua</button>
+        <span class="vp-scope-caption" id="vp-scope-caption">Filter kategori</span>
+        <button type="button" id="portal-reset-filter-btn" class="filter-reset-chip hidden">Reset</button>
       </div>
       <div class="viewport-mini-stats" id="viewport-mini-stats"></div>
+      <div id="jit-portal-filter" class="jit-banner jit-banner-sidebar hidden" data-jit-id="portal_filter" role="status">
+        <span class="jit-badge">Tips</span>
+        <span class="jit-text">Klik kategori untuk filter. Klik laporan untuk fokus.</span>
+        <button type="button" class="jit-close-btn" data-jit-dismiss="portal_filter" aria-label="Tutup">✕</button>
+      </div>
       <div class="sidebar-tabs sidebar-tabs-2" role="tablist">
-        <button type="button" class="sb-tab-btn active" data-sb-tab="reports"><span>Laporan Kota</span><span class="sb-count" id="sb-count-reports">0</span></button>
+        <button type="button" class="sb-tab-btn active" data-sb-tab="reports"><span>Laporan</span><span class="sb-count" id="sb-count-reports">0</span></button>
         <button type="button" class="sb-tab-btn" data-sb-tab="history"><span>Riwayat &amp; Info</span></button>
       </div>
       <div id="sb-panel-reports" class="sidebar-scroll-body"><div id="portal-incident-list" class="feed-stack"></div></div>
       <div id="sb-panel-history" class="sidebar-scroll-body hidden">
         <div class="legend-section">
           <div class="history-mini-head">
-            <h3 class="legend-title" style="margin:0;">Riwayat Laporan</h3>
+            <h3 class="legend-title" style="margin:0;">Riwayat</h3>
             <span class="sb-count" id="portal-history-count">0</span>
           </div>
-          <p class="legend-desc">Catatan laporan kondisi jalan yang terekam pada sistem.</p>
           <div id="portal-history-list" class="feed-stack"></div>
         </div>
         <div class="legend-section">
-          <h3 class="legend-title">Panduan Kategori &amp; Warna Tombol</h3>
+          <h3 class="legend-title">Warna Tombol</h3>
           <div id="portal-legend-list" class="legend-list"></div>
         </div>
         <div class="legend-section">
-          <h3 class="legend-title">Arti Status &amp; Privasi</h3>
+          <h3 class="legend-title">Status &amp; Privasi</h3>
           <div class="trust-explain-card">
-            <div class="te-row"><span class="trust-badge-pill pill-50">50% Awal</span><span>Laporan tunggal yang menunggu konfirmasi pengendara kedua atau sensor hujan.</span></div>
-            <div class="te-row"><span class="trust-badge-pill pill-100">100% Valid</span><span>Terverifikasi minimal 2 pelapor searah atau disahkan petugas Dinas.</span></div>
-            <div class="te-row"><span class="trust-badge-pill pill-sim">Privasi</span><span>Posisi live pengendara tidak ditampilkan di peta publik; hanya lokasi laporan kondisi jalan yang tampil secara anonim.</span></div>
+            <div class="te-row"><span class="trust-badge-pill pill-50">50%</span><span>1 pelapor awal.</span></div>
+            <div class="te-row"><span class="trust-badge-pill pill-100">100%</span><span>≥2 pelapor searah, sensor hujan, atau petugas.</span></div>
+            <div class="te-row"><span class="trust-badge-pill pill-sim">Privasi</span><span>Lokasi pengendara tidak tampil di peta publik.</span></div>
           </div>
         </div>
       </div>
@@ -168,84 +187,121 @@
             <span class="brand-mark"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"></circle><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon></svg></span>
             <span class="brand-name">kelana</span>
           </button>
-          <span class="admin-role-label">Panel Dinas</span>
+          <span class="admin-role-label">Admin</span>
         </div>
         <nav class="admin-nav-tabs" role="tablist">
-          <button type="button" class="admin-tab-btn active" data-admin-tab="live">Live Monitor</button>
+          <button type="button" class="admin-tab-btn active" data-admin-tab="live">Live</button>
           <button type="button" class="admin-tab-btn" data-admin-tab="stats">Statistik</button>
           <button type="button" class="admin-tab-btn" data-admin-tab="history">Riwayat</button>
-          <button type="button" class="admin-tab-btn" data-admin-tab="routes">Rute Simulasi</button>
+          <button type="button" class="admin-tab-btn" data-admin-tab="routes">Rute</button>
         </nav>
         <div class="topbar-right">
+          <button type="button" id="admin-device-drawer-btn" class="btn-glass-pill" aria-expanded="false" aria-controls="device-floating-panel">Perangkat</button>
           <button type="button" id="admin-open-public-portal-btn" class="btn-glass-pill">Peta Publik</button>
-          <button type="button" id="admin-theme-toggle-btn" class="btn-glass-pill"><span id="admin-theme-icon"></span><span id="admin-theme-label">Gelap</span></button>
+          <button type="button" id="admin-help-btn" class="btn-glass-pill btn-help-pill" aria-expanded="false" aria-controls="admin-help-popover" aria-label="Panduan" title="Panduan">?</button>
+          <button type="button" id="admin-theme-toggle-btn" class="btn-glass-pill btn-icon-pill" aria-label="Ganti tema" title="Mode Gelap"><span id="admin-theme-icon"></span></button>
           <button type="button" id="admin-logout-btn" class="btn-danger-sm">Keluar</button>
         </div>
       </header>
     </div>
+    <div id="admin-help-popover" class="help-popover glass-surface hidden" role="dialog" aria-label="Panduan Admin">
+      <div class="help-popover-head">
+        <strong>Panduan Admin</strong>
+        <button type="button" class="jit-close-btn" data-close-popover="admin-help-popover" aria-label="Tutup">✕</button>
+      </div>
+      <ol class="help-steps">
+        <li><strong>Skenario:</strong> Pilih skenario dan rute, lalu klik <strong>Jalankan</strong>.</li>
+        <li><strong>Lapor Uji:</strong> Klik <strong>+ Lapor</strong>, pilih kategori, lalu klik peta.</li>
+        <li><strong>Aksi:</strong> Klik <strong>Sahkan</strong> (100%) atau <strong>Selesai</strong> pada tabel.</li>
+        <li><strong>Rute:</strong> Buka tab <strong>Rute</strong> untuk buat atau impor rute.</li>
+        <li><strong>Perangkat:</strong> Klik <strong>Perangkat</strong> untuk pantau LED dan kontrol ESP32 saat demo.</li>
+      </ol>
+      <div class="help-popover-foot">
+        <button type="button" class="btn-preset-sm" data-jit-reset>Ulangi Tips</button>
+      </div>
+    </div>
 
     <main class="admin-body">
       <div id="admin-panel-live" class="admin-subpanel">
+        <div id="jit-admin-live" class="jit-banner hidden" data-jit-id="admin_live" role="status">
+          <span class="jit-badge">Mulai</span>
+          <span class="jit-text">Pilih skenario dan rute, lalu klik <strong>Jalankan</strong>.</span>
+          <button type="button" class="jit-close-btn" data-jit-dismiss="admin_live" aria-label="Tutup">✕</button>
+        </div>
         <section class="admin-sim-bar glass-card">
           <div class="sim-bar-info">
             <div class="sim-bar-title-row">
               <span id="sim-status-badge" class="sim-status-badge is-on"><span class="sim-pulse-dot"></span><span id="sim-status-text">Simulator Aktif</span></span>
               <div class="admin-meta-inline">
-                <span>Terverifikasi: <strong id="stat-trust-100">0 titik</strong></span>
+                <span>Valid: <strong id="stat-trust-100">0 titik</strong></span>
                 <span>Menunggu: <strong id="stat-trust-50">0 titik</strong></span>
-                <span>Perangkat Aktif: <strong id="stat-nodes-online">0 unit</strong></span>
+                <span>Unit: <strong id="stat-nodes-online">0 unit</strong></span>
               </div>
             </div>
             <div id="scenario-feedback-banner" class="scenario-feedback hidden"></div>
           </div>
           <div class="sim-bar-actions">
             <select id="scenario-select" class="glass-select" aria-label="Pilih Skenario">
-              <option value="s1_insiden_2dev" selected>Tombol Merah (Insiden): Alert 2 Unit &amp; 50%→100%</option>
-              <option value="s2_arah_filter">Uji Arah: Searah Alert vs Lawan Arah Aman</option>
-              <option value="s3_macet_2zona">Tombol Kuning (Macet): Peringatan Dini 2-Zona</option>
-              <option value="s4_genangan_hujan">Tombol Biru &amp; Putih: Genangan + Hujan LM393</option>
-              <option value="s5_aman_hijau">Tombol Hijau (Aman): Penyelesaian &amp; Reset Alert</option>
-              <option value="s6_offline_hitam">Tombol Hitam (Mute/SIM) &amp; Uji LWT Fisik</option>
-              <option value="s7_kota_surabaya">Skala Kota: Simulasi Multi-Unit</option>
+              <option value="s1_insiden_2dev" selected>Insiden (Merah): Alert 2 Unit</option>
+              <option value="s2_arah_filter">Filter Arah: Searah vs Lawan</option>
+              <option value="s3_macet_2zona">Macet (Kuning): Alert 2-Zona</option>
+              <option value="s4_genangan_hujan">Genangan &amp; Hujan (Biru/Putih)</option>
+              <option value="s5_aman_hijau">Aman (Hijau): Tutup Gangguan</option>
+              <option value="s6_offline_hitam">Fisik Only (Hitam): Mute / LWT</option>
+              <option value="s7_kota_surabaya">Skala Kota: Multi-Unit</option>
             </select>
             <select id="scenario-route-select" class="glass-select" aria-label="Pilih Rute">
-              <option value="__all__">Semua Rute Aktif</option>
+              <option value="__all__">Semua Rute</option>
             </select>
             <button type="button" id="run-scenario-btn" class="btn-sim-control btn-sim-start">Jalankan</button>
             <button type="button" id="toggle-simulator-btn" class="btn-sim-control btn-sim-stop hidden">Hentikan</button>
           </div>
-          <div id="scenario-guide-strip" class="scenario-guide-strip"></div>
         </section>
-
-        <section class="admin-kpi-grid" id="admin-kpi-grid"></section>
 
         <section class="admin-workspace">
           <div class="admin-map-card glass-card">
             <div class="card-head">
               <div>
-                <h3>Peta Pemantauan Surabaya</h3>
-                <span class="card-hint" id="admin-map-legend">Garis hijau = rute • Koridor warna = zona alert searah 400 m (lebar ±75 m) • Cincin merah = unit dapat alert</span>
+                <h3>Peta Pantau</h3>
+                <span class="card-hint" id="admin-map-legend">Hijau: rute · Koridor: zona 400 m · Marker merah: alert</span>
               </div>
               <div class="action-btn-group">
-                <select id="admin-drop-type" class="btn-preset-sm hidden" aria-label="Jenis Laporan Uji">
+                <select id="admin-drop-type" class="btn-preset-sm hidden" aria-label="Kategori Laporan Uji">
                   <option value="MACET" selected>Macet</option>
                   <option value="HALANGAN">Insiden</option>
                   <option value="GENANGAN">Genangan</option>
                   <option value="HUJAN">Hujan</option>
                 </select>
-                <button type="button" id="admin-drop-hazard-btn" class="btn-preset-sm">+ Taruh Laporan</button>
+                <select id="admin-drop-trust" class="btn-preset-sm hidden" aria-label="Status Validasi Laporan Uji">
+                  <option value="100" selected>100% Valid</option>
+                  <option value="50">50% Awal</option>
+                </select>
+                <button type="button" id="admin-drop-hazard-btn" class="btn-preset-sm">+ Lapor</button>
+                <button type="button" id="admin-pick-sim-btn" class="btn-preset-sm">+ Start Sim</button>
                 <button type="button" id="admin-toggle-units-btn" class="btn-preset-sm">Unit: On</button>
               </div>
             </div>
-            <div id="admin-map" class="admin-map-canvas"></div>
+            <div class="admin-map-stage">
+              <div id="admin-map" class="admin-map-canvas"></div>
+              <div id="jit-admin-drop" class="jit-floating-pill hidden" role="status">
+                <span class="jit-dot" aria-hidden="true"></span>
+                <span id="jit-admin-drop-text">Klik titik pada rute untuk pasang laporan.</span>
+              </div>
+            </div>
             <div id="led-strip-bar" class="led-strip-bar hidden">
               <div class="led-strip-head">
                 <span class="led-strip-title">
-                  <strong>8-LED Stang</strong>
+                  <strong>Indikator 8-LED</strong>
                   <span id="led-route-label" class="card-hint">Rute Favorit</span>
-                  <button type="button" id="admin-tier-toggle-btn" class="filter-reset-chip">Tier: Terverifikasi</button>
+                  <button type="button" id="admin-tier-toggle-btn" class="filter-reset-chip">Terverifikasi</button>
+                  <button type="button" id="led-help-btn" class="btn-help-mini" aria-expanded="false" aria-controls="led-help-panel" aria-label="Panduan 8-LED" title="Panduan 8-LED">?</button>
                 </span>
-                <span id="led-status-note" class="led-status-note">Memantau segmen rute...</span>
+                <span id="led-status-note" class="led-status-note">Memantau rute...</span>
+              </div>
+              <div id="led-help-panel" class="led-help-panel hidden">
+                <div><strong>Segmen 1–8:</strong> Awal → Tujuan. Bingkai putih = posisi unit.</div>
+                <div><strong>Warna:</strong> Hijau lancar · Merah insiden · Kuning macet · Biru genangan · Putih hujan.</div>
+                <div><strong>Belok &amp; Tier:</strong> Kedip 1–4 kiri, 5–8 kanan. Klik Tier untuk ganti mode.</div>
               </div>
               <div class="led-hw-housing">
                 <span class="led-end-lbl">Awal</span>
@@ -256,9 +312,9 @@
           </div>
           <div class="admin-table-card glass-card">
             <div class="card-head">
-              <h3>Tindak Lanjut Laporan Aktif</h3>
+              <h3>Laporan Aktif</h3>
               <div class="sidebar-head-actions">
-                <button type="button" id="admin-reset-filter-btn" class="filter-reset-chip hidden">Tampilkan Semua</button>
+                <button type="button" id="admin-reset-filter-btn" class="filter-reset-chip hidden">Reset</button>
                 <span class="card-hint" id="admin-table-count">0 laporan</span>
               </div>
             </div>
@@ -271,10 +327,12 @@
           </div>
         </section>
 
+        <section class="admin-kpi-grid" id="admin-kpi-grid"></section>
+
         <details class="admin-accordion glass-card">
           <summary>
-            <span>Pengaturan Radius Peringatan &amp; Masa Berlaku (TTL)</span>
-            <span class="card-hint" id="rt-status-hint">Aktif: 1-Zona (400 m) • TTL 0.05x</span>
+            <span>Radius Alert &amp; TTL</span>
+            <span class="card-hint" id="rt-status-hint">1-Zona (400 m) · TTL 0.05x</span>
           </summary>
           <div class="admin-accordion-body">
             <div class="runtime-controls">
@@ -291,8 +349,8 @@
 
         <details class="admin-accordion glass-card">
           <summary>
-            <span>Pola Kejadian Berulang per Wilayah</span>
-            <span class="card-hint">Deteksi lokasi rawan berdasarkan jam &amp; frekuensi laporan</span>
+            <span>Pola Rawan Wilayah</span>
+            <span class="card-hint">Lokasi berulang</span>
           </summary>
           <div class="table-scroll">
             <table class="admin-table">
@@ -306,8 +364,8 @@
       <div id="admin-panel-stats" class="admin-subpanel hidden">
         <div class="glass-toolbar glass-card">
           <div>
-            <h2 class="toolbar-title">Statistik Laporan Wilayah Surabaya</h2>
-            <p class="toolbar-sub" id="stats-source-subtitle">Ringkasan agregasi kategori, wilayah Surabaya, dan tren waktu pelaporan</p>
+            <h2 class="toolbar-title">Statistik Wilayah</h2>
+            <p class="toolbar-sub" id="stats-source-subtitle">Ringkasan laporan per kategori dan wilayah.</p>
           </div>
           <div class="range-pill-group" id="stats-range-pills">
             <button type="button" class="range-pill" data-range="1h">1 Jam</button>
@@ -343,9 +401,9 @@
 
       <div id="admin-panel-history" class="admin-subpanel hidden">
         <div class="glass-toolbar glass-card">
-          <div><h2 class="toolbar-title">Arsip Riwayat Laporan</h2><p class="toolbar-sub">Rekaman historis seluruh laporan dengan filter waktu, kategori, dan ekspor CSV</p></div>
+          <div><h2 class="toolbar-title">Arsip Laporan</h2></div>
           <div class="history-filters">
-            <input type="search" id="history-search-input" class="glass-input-sm" placeholder="Cari jalan, wilayah, atau ID..." />
+            <input type="search" id="history-search-input" class="glass-input-sm" placeholder="Cari lokasi atau ID..." />
             <select id="history-range-select" class="glass-select">
               <option value="1h">1 Jam Terakhir</option>
               <option value="6h">6 Jam Terakhir</option>
@@ -387,10 +445,15 @@
       <div id="admin-panel-routes" class="admin-subpanel hidden">
         <div class="glass-toolbar glass-card">
           <div>
-            <h2 class="toolbar-title">Generator Rute Simulasi (Polyline Jalan Asli)</h2>
-            <p class="toolbar-sub">Klik beberapa titik di peta untuk membentuk rute jalan raya otomatis via OSRM, atau tempel tautan/polyline Google Maps.</p>
+            <h2 class="toolbar-title">Rute Simulasi</h2>
           </div>
           <span class="card-hint" id="rb-stats-hint">0 titik • 0,00 km</span>
+        </div>
+
+        <div id="jit-admin-routes" class="jit-banner hidden" data-jit-id="admin_routes" role="status">
+          <span class="jit-badge">Tips</span>
+          <span class="jit-text">Klik 2+ titik di peta, beri nama, lalu klik <strong>Simpan &amp; Jalankan</strong>.</span>
+          <button type="button" class="jit-close-btn" data-jit-dismiss="admin_routes" aria-label="Tutup">✕</button>
         </div>
 
         <section class="route-builder-grid">
@@ -407,9 +470,9 @@
             </div>
             <div id="route-builder-map" class="admin-map-canvas rb-map-canvas"></div>
             <details class="rb-import-box">
-              <summary>Import dari Google Maps / Encoded Polyline / JSON</summary>
+              <summary>Import Google Maps / Polyline / JSON</summary>
               <div class="rb-import-body">
-                <textarea id="rb-import-input" rows="2" class="rb-textarea" placeholder="Tempel URL Google Maps (maps/dir/...), Google Encoded Polyline, atau JSON [[lat,lon],...]"></textarea>
+                <textarea id="rb-import-input" rows="2" class="rb-textarea" placeholder="Tempel URL Google Maps, Encoded Polyline, atau JSON [[lat,lon],...]"></textarea>
                 <button type="button" id="rb-import-btn" class="btn-preset-sm">Muat ke Peta</button>
               </div>
             </details>
@@ -463,6 +526,43 @@
         </section>
       </div>
     </main>
+
+    <aside id="device-floating-panel" class="device-floating-panel glass-surface hidden" role="region" aria-label="Pantau Perangkat Demo">
+      <div class="dfp-head" id="dfp-drag-handle" title="Geser panel">
+        <div class="dfp-title-wrap">
+          <span class="dfp-grip" aria-hidden="true">⋮⋮</span>
+          <strong>Perangkat</strong>
+          <span class="dfp-demo-pill">Mode Demo</span>
+          <span class="card-hint" id="demo-units-summary">0 fisik · 0 sim</span>
+        </div>
+        <div class="dfp-head-actions">
+          <label class="dfp-sim-check" title="Tampilkan unit simulasi">
+            <input type="checkbox" id="demo-show-sim-toggle" />
+            <span>Sim</span>
+          </label>
+          <button type="button" id="demo-refresh-btn" class="jit-close-btn" aria-label="Muat ulang" title="Muat ulang">↻</button>
+          <button type="button" id="close-device-panel-btn" class="jit-close-btn" aria-label="Tutup">✕</button>
+        </div>
+      </div>
+      <div class="dfp-body">
+        <div id="demo-cmd-feedback" class="scenario-feedback hidden"></div>
+        <details class="dfp-led-glossary">
+          <summary><span>Kamus LED</span><span class="card-hint">Arti warna &amp; kedip</span></summary>
+          <div class="dfp-glossary-list">
+            <div><strong>Ungu kedip (1 Hz):</strong> Wi-Fi / MQTT terputus.</div>
+            <div><strong>Biru berjalan (scan):</strong> Mencari sinyal GPS.</div>
+            <div><strong>Biru-cyan redup:</strong> Menunggu paket server.</div>
+            <div><strong>1 hijau terang:</strong> Posisi unit pada segmen 1–8.</div>
+            <div><strong>Hijau redup:</strong> Jalur aman.</div>
+            <div><strong>Kedip cepat 5 Hz:</strong> Alert valid (100%) dan buzzer.</div>
+            <div><strong>Kedip pelan 1 Hz:</strong> Alert awal (50%) atau dini.</div>
+            <div><strong>LED 1–4 / 5–8:</strong> Gangguan setelah belok kiri / kanan.</div>
+            <div><strong>LED merah modul GPS:</strong> Sinyal kunci GPS NEO-6M.</div>
+          </div>
+        </details>
+        <div id="demo-device-grid" class="dfp-card-stack"></div>
+      </div>
+    </aside>
   </section>
 
   <div id="admin-login-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
@@ -471,8 +571,8 @@
         <div class="brand-lockup brand-themed"><span class="brand-mark"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"></circle><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon></svg></span><span class="brand-name">kelana</span></div>
         <button type="button" id="close-login-modal-btn" class="btn-close-modal" aria-label="Tutup">✕</button>
       </div>
-      <h2 class="modal-title">Masuk Panel Dinas</h2>
-      <p class="modal-desc">Masuk sebagai petugas untuk verifikasi laporan, kontrol simulasi, dan statistik wilayah.</p>
+      <h2 class="modal-title">Masuk Admin</h2>
+      <p class="modal-desc">Masuk ke konsol admin.</p>
       <form id="admin-login-form" class="login-form">
         <label class="field-label"><span>Username</span><input type="text" id="admin-username" placeholder="admin" required autocomplete="username" /></label>
         <label class="field-label"><span>Password</span><input type="password" id="admin-password" placeholder="••••••••" required autocomplete="current-password" /></label>
@@ -483,6 +583,6 @@
   </div>
   <script src="/vendor/leaflet.js"></script>
   <script src="/vendor/chart.umd.min.js"></script>
-  <script src="/app.js?v=106"></script>
+  <script src="/app.js?v=114"></script>
 </body>
 </html>
