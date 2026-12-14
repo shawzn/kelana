@@ -1,0 +1,17 @@
+[Unit]
+Description=KELANA Local DNS-over-HTTPS (DoH) Proxy (Anti-Mercusuar)
+After=network-online.target
+Wants=network-online.target
+Before=dnsmasq.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/node /opt/kelana/tools/kelana-doh-proxy.js
+ExecStartPost=/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do ss -lun 2>/dev/null | grep -q "127.0.0.1:5053 " && exit 0; sleep 0.2; done; exit 0'
+Restart=always
+RestartSec=2
+Environment=DOH_LISTEN_HOST=127.0.0.1
+Environment=DOH_LISTEN_PORT=5053
+
+[Install]
+WantedBy=multi-user.target

@@ -8,6 +8,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { spawn } = require('node:child_process');
 const { createRequire } = require('node:module');
 
@@ -77,14 +78,18 @@ let activeRouteId = '';
 let activeTracks = [];
 let simProc = null;
 
-function pushSseNow() {
-  sseTimer = null;
-  if (sseClients.size === 0) return;
-  const payload = `data: ${JSON.stringify({
+function buildSseStatePayload() {
+  return `data: ${JSON.stringify({
     hazards: serializeHazards(),
     devices: Array.from(devices.values()),
     route_preview: buildRouteStatusPreview(),
   })}\n\n`;
+}
+
+function pushSseNow() {
+  sseTimer = null;
+  if (sseClients.size === 0) return;
+  const payload = buildSseStatePayload();
   for (const res of sseClients) {
     try { res.write(payload); } catch { sseClients.delete(res); }
   }
@@ -96,7 +101,7 @@ function broadcastState(immediate = false) {
     pushSseNow();
     return;
   }
-  if (!sseTimer) sseTimer = setTimeout(pushSseNow, 250);
+  if (!sseTimer) sseTimer = setTimeout(pushSseNow, 200);
 }
 
 if (fs.existsSync(HISTORY_FILE)) {
@@ -801,7 +806,9 @@ try {
 } catch {}
 let lastNominatimMs = 0;
 let nominatimQueue = Promise.resolve();
-let internetOfflineUntil = 0;
+let geocodeOfflineUntil = 0;
+let tileOfflineUntil = 0;
+let tileFailStreak = 0;
 
 function saveGeocodeCache() {
   try {
@@ -813,10 +820,10 @@ function saveGeocodeCache() {
 function reverseGeocodeStreet(lat, lon) {
   const key = `${Number(lat).toFixed(4)},${Number(lon).toFixed(4)}`;
   if (geocodeCache.has(key)) return Promise.resolve(geocodeCache.get(key));
-  if (Date.now() < internetOfflineUntil) return Promise.resolve(null);
+  if (Date.now() < geocodeOfflineUntil) return Promise.resolve(null);
   const task = nominatimQueue.then(async () => {
     if (geocodeCache.has(key)) return geocodeCache.get(key);
-    if (Date.now() < internetOfflineUntil) return null;
+    if (Date.now() < geocodeOfflineUntil) return null;
     const waitMs = Math.max(0, 1100 - (Date.now() - lastNominatimMs));
     if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
     lastNominatimMs = Date.now();
@@ -843,7 +850,7 @@ function reverseGeocodeStreet(lat, lon) {
       }
       return label;
     } catch {
-      internetOfflineUntil = Date.now() + 60000;
+      geocodeOfflineUntil = Date.now() + 15000;
       return null;
     }
   });
@@ -903,10 +910,36 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
-function sendJson(res, code, obj) {
-  const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(body);
+const staticGzipCache = new Map();
+function sendCompressed(req, res, code, buf, headers = {}, cacheKey = '') {
+  const acceptEnc = String(req?.headers?.['accept-encoding'] || '');
+  if (buf.length >= 1024 && /\bgzip\b/i.test(acceptEnc)) {
+    const cached = cacheKey ? staticGzipCache.get(cacheKey) : null;
+    if (cached) {
+      res.writeHead(code, { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding', 'Content-Length': cached.length });
+      return res.end(cached);
+    }
+    zlib.gzip(buf, (err, gz) => {
+      if (err) {
+        res.writeHead(code, { ...headers, 'Content-Length': buf.length });
+        return res.end(buf);
+      }
+      if (cacheKey) {
+        if (staticGzipCache.size > 64) staticGzipCache.clear();
+        staticGzipCache.set(cacheKey, gz);
+      }
+      res.writeHead(code, { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding', 'Content-Length': gz.length });
+      res.end(gz);
+    });
+    return;
+  }
+  res.writeHead(code, { ...headers, 'Content-Length': buf.length });
+  res.end(buf);
+}
+
+function sendJson(res, code, obj, req = null) {
+  const body = Buffer.from(JSON.stringify(obj), 'utf8');
+  sendCompressed(req, res, code, body, { 'Content-Type': 'application/json; charset=utf-8' });
 }
 
 function readJsonBody(req) {
@@ -961,7 +994,19 @@ function serveStatic(req, res, pathname) {
     });
     return fs.createReadStream(full, { start, end }).pipe(res);
   }
-  res.writeHead(200, { 'Content-Type': ctype, 'Content-Length': stat.size });
+  const cacheCtl = (rel === '/index.html')
+    ? 'no-cache'
+    : (rel.startsWith('/vendor/') || rel.startsWith('/assets/') ? 'public, max-age=86400' : 'public, max-age=3600');
+  const isCompressible = ['.html', '.js', '.css', '.svg', '.json'].includes(ext);
+  if (isCompressible && stat.size >= 1024) {
+    const cacheKey = `${full}:${stat.mtimeMs}`;
+    fs.readFile(full, (err, buf) => {
+      if (err) { res.writeHead(500); return res.end('Read Error'); }
+      sendCompressed(req, res, 200, buf, { 'Content-Type': ctype, 'Cache-Control': cacheCtl }, cacheKey);
+    });
+    return;
+  }
+  res.writeHead(200, { 'Content-Type': ctype, 'Cache-Control': cacheCtl, 'Content-Length': stat.size });
   fs.createReadStream(full).pipe(res);
 }
 
@@ -983,7 +1028,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': ctype, 'Cache-Control': 'public, max-age=604800', 'Content-Length': buf.length });
       return res.end(buf);
     } catch {}
-    if (Date.now() >= internetOfflineUntil) {
+    if (Date.now() >= tileOfflineUntil) {
       const arcgisService = {
         light: 'Canvas/World_Light_Gray_Base',
         'light-ref': 'Canvas/World_Light_Gray_Reference',
@@ -997,6 +1042,7 @@ const server = http.createServer(async (req, res) => {
         const r = await fetch(upstream, { headers: { 'User-Agent': 'KELANA-PBL-StudentProject/1.0' }, signal: ctrl.signal });
         clearTimeout(t);
         if (r.ok) {
+          tileFailStreak = 0;
           const buf = Buffer.from(await r.arrayBuffer());
           const ctype = (buf[0] === 0xff && buf[1] === 0xd8) ? 'image/jpeg' : 'image/png';
           fs.mkdir(path.dirname(tileFile), { recursive: true }, () => { fs.writeFile(tileFile, buf, () => {}); });
@@ -1004,7 +1050,8 @@ const server = http.createServer(async (req, res) => {
           return res.end(buf);
         }
       } catch {
-        internetOfflineUntil = Date.now() + 60000;
+        tileFailStreak++;
+        if (tileFailStreak >= 3) tileOfflineUntil = Date.now() + 10000;
       }
     }
     if (style.endsWith('-ref')) {
@@ -1022,9 +1069,11 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
+      'X-Accel-Buffering': 'no',
       Connection: 'keep-alive',
     });
     res.write(': connected\n\n');
+    res.write(buildSseStatePayload());
     sseClients.add(res);
     const keepAlive = setInterval(() => {
       try { res.write(': ping\n\n'); } catch { clearInterval(keepAlive); sseClients.delete(res); }
@@ -1033,7 +1082,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (method === 'GET' && p === '/api/hazards') {
-    return sendJson(res, 200, { ok: true, hazards: serializeHazards(), route_preview: buildRouteStatusPreview() });
+    return sendJson(res, 200, { ok: true, hazards: serializeHazards(), route_preview: buildRouteStatusPreview() }, req);
   }
   if (method === 'GET' && p === '/api/geocode') {
     const lat = Number(url.searchParams.get('lat'));
@@ -1043,7 +1092,7 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ok: Boolean(address), address });
   }
   if (method === 'GET' && p === '/api/devices') {
-    return sendJson(res, 200, { ok: true, devices: Array.from(devices.values()) });
+    return sendJson(res, 200, { ok: true, devices: Array.from(devices.values()) }, req);
   }
   if (method === 'GET' && p === '/api/metrics') {
     const hs = serializeHazards();
@@ -1500,7 +1549,7 @@ const server = http.createServer(async (req, res) => {
     const cutoff = Date.now() - parseRangeMs(range);
     const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') || 200)));
     const items = history.filter((it) => Date.parse(it.time) >= cutoff).slice(0, limit);
-    return sendJson(res, 200, { ok: true, meta: { range }, count: items.length, items });
+    return sendJson(res, 200, { ok: true, meta: { range }, count: items.length, items }, req);
   }
   if (method === 'GET' && p === '/api/history/stats') {
     const range = url.searchParams.get('range') || '24h';
@@ -1514,7 +1563,7 @@ const server = http.createServer(async (req, res) => {
       byStatus[r.status] = (byStatus[r.status] || 0) + 1;
       byCorridor[r.corridor] = (byCorridor[r.corridor] || 0) + 1;
     }
-    return sendJson(res, 200, { ok: true, range, totalEvents: items.length, hardwareEvents, simEvents, byCategory, byStatus, byCorridor });
+    return sendJson(res, 200, { ok: true, range, totalEvents: items.length, hardwareEvents, simEvents, byCategory, byStatus, byCorridor }, req);
   }
   if (method === 'GET' && p === '/api/intelligence/routes') {
     const profiles = {};

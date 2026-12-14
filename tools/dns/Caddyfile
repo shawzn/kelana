@@ -1,0 +1,8 @@
+http://kelana.com, http://www.kelana.com, http://kelana.local {
+	reverse_proxy 127.0.0.1:1880
+}
+
+http://:3005 {
+	header Content-Type "text/html; charset=utf-8"
+	respond "" 200
+}

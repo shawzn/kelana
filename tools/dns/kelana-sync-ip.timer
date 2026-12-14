@@ -1,0 +1,9 @@
+[Unit]
+Description=Fallback Check for Kelana Local IP Changes Every 15 Seconds
+
+[Timer]
+OnBootSec=5s
+OnUnitActiveSec=15s
+
+[Install]
+WantedBy=timers.target

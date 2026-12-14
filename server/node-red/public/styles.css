@@ -46,6 +46,8 @@ button, select, input, textarea { touch-action: manipulation; font-family: inher
 .hw-stat-value, .vp-pill strong, .sb-count, .admin-meta-inline strong, .admin-table { font-variant-numeric: tabular-nums; }
 .hidden { display: none !important; }
 .leaflet-control-attribution { display: none !important; }
+.leaflet-container { background: #e4ebf3; }
+html[data-theme="dark"] .leaflet-container { background: #0e1726; }
 
 .glass-surface { background: var(--bg-glass-hud); border: 1px solid var(--border-subtle); box-shadow: var(--shadow-hud), inset 0 1px 0 var(--glass-highlight); }
 .portal-view .glass-surface { background: var(--bg-glass-card); contain: layout style; }

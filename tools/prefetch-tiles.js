@@ -38,10 +38,10 @@ function latLonToTile(lat, lon, z) {
 
 function collectTiles() {
   const keys = new Set();
-  // Full Surabaya coverage from zoom 11 to maxRouteZoom (default 15) so zooming anywhere offline never shows empty grid tiles
+  // Full Surabaya coverage from zoom 10 to maxRouteZoom (default 15) so zooming anywhere offline never shows empty grid tiles
   const maxFullZ = Math.min(15, maxRouteZoom);
-  for (let z = 11; z <= maxFullZ; z++) {
-    const pad = z <= 12 ? 1 : 0;
+  for (let z = 10; z <= maxFullZ; z++) {
+    const pad = z <= 13 ? 1 : 0;
     const [x1, y1] = latLonToTile(BBOX.maxLat, BBOX.minLon, z);
     const [x2, y2] = latLonToTile(BBOX.minLat, BBOX.maxLon, z);
     for (let x = x1 - pad; x <= x2 + pad; x++) {

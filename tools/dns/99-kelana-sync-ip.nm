@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# NetworkManager dispatcher hook: immediately sync local DNS when Wi-Fi/LAN IP changes
+IFACE="${1:-}"
+ACTION="${2:-}"
+
+case "$ACTION" in
+  up|dhcp4-change|down|connectivity-change)
+    if [[ ! "$IFACE" =~ ^(lo|docker|br-|veth|virbr|tailscale|tun|tap|wg) ]]; then
+      /opt/kelana/tools/kelana-sync-ip.sh || true
+    fi
+    ;;
+esac

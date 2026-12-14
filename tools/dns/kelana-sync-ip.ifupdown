@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# ifupdown hook (/etc/network/if-up.d & if-post-down.d): immediately sync local DNS on DHCP/static change
+[ "${IFACE:-}" = "lo" ] && exit 0
+/opt/kelana/tools/kelana-sync-ip.sh || true

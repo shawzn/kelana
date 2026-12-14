@@ -1,0 +1,11 @@
+[Unit]
+Description=Update Kelana Local DNS IP Automatically
+After=network-online.target kelana-doh-proxy.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/kelana/tools/kelana-sync-ip.sh
+
+[Install]
+WantedBy=multi-user.target
